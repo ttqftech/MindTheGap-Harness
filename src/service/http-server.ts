@@ -20,7 +20,7 @@ import { normalizeSafety } from './safety';
 import { setMockResolver, testModelConnectivity } from './llm/model';
 import { ensureMockServer, MOCK_SCENARIOS, setMockScenario } from './llm/mock';
 import { clearRequests, readRequest, readRequests, setRequestLogOptions } from './llm/requestLog';
-import { getLoadErrors, listModes, listPlugins, loadAllPlugins, saveModeJson } from './plugins/loader';
+import { deleteUserPlugin, getLoadErrors, listModes, listPlugins, loadAllPlugins, resolveUserPluginsDir, saveModeJson } from './plugins/loader';
 import { mcpManager } from './mcp/manager';
 import * as background from './background';
 import { settings, conversations, conversationMetas, getConversationCtxById, createConversation, getFolderExtraInfo, snapshot, defaultMcpServers, flushAll } from './storage';
@@ -302,7 +302,7 @@ export function startHttpServer(options: { channel?: string } = {}) {
 			}
 
 			if (req.method === 'GET' && path === '/api/plugins') {
-				sendJson(res, 200, { plugins: listPlugins(), errors: getLoadErrors(), overridden: overriddenModeIds });
+				sendJson(res, 200, { plugins: listPlugins(), errors: getLoadErrors(), overridden: overriddenModeIds, userDir: resolveUserPluginsDir() });
 				return;
 			}
 
@@ -310,6 +310,19 @@ export function startHttpServer(options: { channel?: string } = {}) {
 				const result = reloadPlugins();
 				logMsg(`[HttpServer] 插件已重新加载：${result.modes.join(', ')}`);
 				sendJson(res, 200, { ok: true, ...result });
+				return;
+			}
+
+			// 删除一个用户插件（移到 plugins-trash/，可恢复），随后立刻重载让列表与模式表一致
+			if (req.method === 'POST' && path === '/api/plugins/delete') {
+				const body = await readBody(req);
+				const { id } = JSON.parse(body || '{}') as { id?: string };
+				const result = id ? deleteUserPlugin(id) : { ok: false, error: '缺少插件 id' };
+				if (!result.ok) {
+					sendJson(res, 400, result);
+					return;
+				}
+				sendJson(res, 200, { ok: true, ...reloadPlugins(), trashedTo: result.trashedTo });
 				return;
 			}
 

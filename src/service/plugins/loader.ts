@@ -17,7 +17,7 @@
    内置目录的定位复用 storage 里「从 cwd 逐级向上找」的策略：dev 时 cwd 是项目根，打包后是应用目录。
    ========================================================================== */
 
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import type { AgentDefinition, AbilityPolicy, ModeDefinition, ModeParamControl, ModeParamOption, ParamValue, PluginManifest } from '@shared/agent';
@@ -507,6 +507,26 @@ export function getLoadErrors(): PluginLoadError[] {
 
 export function listPlugins(): PluginManifest[] {
 	return loadedPlugins;
+}
+
+/**
+ * 设置页「删除插件」：不真删文件，把整个插件目录挪到
+ * `~/.mindthegap-harness/plugins-trash/<时间戳>-<id>/`（与工具删除的 backups/ 兜底同一思路，可恢复）。
+ * ⚠️ 内置插件一律拒绝：它们在应用自己的 plugins/ 里，删了会破坏安装包。
+ */
+export function deleteUserPlugin(id: string): { ok: boolean; error?: string; trashedTo?: string } {
+	const plugin = loadedPlugins.find((p) => p.id === id);
+	if (!plugin) return { ok: false, error: '插件不在当前列表里，先重新加载一次' };
+	if (plugin.source !== 'user' || !plugin.dir) return { ok: false, error: '内置插件不能删除' };
+	const trashRoot = join(dirname(resolveUserPluginsDir()), 'plugins-trash');
+	try {
+		mkdirSync(trashRoot, { recursive: true });
+		const target = join(trashRoot, `${Date.now()}-${plugin.id}`);
+		renameSync(plugin.dir, target);
+		return { ok: true, trashedTo: target };
+	} catch (e) {
+		return { ok: false, error: (e as Error).message };
+	}
 }
 
 export function listModes(): ModeDefinition[] {

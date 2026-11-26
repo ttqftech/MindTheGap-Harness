@@ -1,173 +1,444 @@
 /* ==========================================================================
-   设置面板各 Tab 共用的样式。
-   和 SettingsCommon.tsx 一个规矩：被两个以上 Tab 用到的类放这里，
-   只服务某一个 Tab 的留在它自己的 .module.css 里。
-   嵌套按 DOM 写：只有「一定出现在父元素底下」的类才收进父规则的大括号。
+   设置面板各 Tab 共用的骨架样式（唯一的一份，颜色全部吃 theme.css 令牌）。
+
+   层级：page → pageHead / section → sectionHead + sectionBody → row
+        表格页：page → pageHead / tableWrap → table
+   尺寸约定（设计稿「设置面板 · 统一规范」③）：
+     行高 48（单行）/ 56（带浅色小字）；控件列固定 280px；
+     组间 22px，组内只有 1px 横线；表头浅灰、行高 44、只留横线。
+   ⚠️ 会脱离父级单独用的类一律平铺，别收进父规则的大括号。
    ========================================================================== */
-/* FFBox-UI 组件在设置面板里的布局适配
-   ffbox-dropdown-input / ffbox-normal-input 默认 display:inline-block，
-   这里统一撑满设置项的宽度。
-   ffbox-normal-input 内部 .inputbox-selector 自带 margin: 15px 0，
-   用负 margin 抵消，否则每个输入框上下会多出 15px 空白。 */
-.ffboxDropdown,
-.ffboxInput {
-	display: block;
-	width: 100%;
-}
-.ffboxInput {
-	margin: -15px 0;
-}
-/* ---------- 设置组 ----------
-   ⚠️ label / desc 在用户管理、MCP 的表头里会脱离 .settingGroup 单独用，
-   所以只能平铺，不能收进组的大括号。 */
-.settingGroup {
+
+.page {
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
 }
+
+/* ---------- 页头 ---------- */
+.pageHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	min-height: 34px;
+	margin-bottom: 16px;
+	.pageTitle {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		font-size: var(--fs-l);
+		font-weight: 600;
+		color: var(--text-primary);
+		.countPill {
+			font-size: var(--fs-xxs);
+			font-weight: 600;
+			white-space: nowrap;
+			color: var(--accent);
+			background-color: var(--accent-soft);
+			border: 1px solid var(--accent-soft-border);
+			border-radius: var(--r-full);
+			padding: 2px 10px;
+		}
+	}
+	.pageRight {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex-shrink: 0;
+		.pageNote {
+			font-size: var(--fs-xxs);
+			color: var(--text-tertiary);
+			white-space: nowrap;
+		}
+		.pageNoteBtn {
+			padding: 0;
+			border: none;
+			background: none;
+			font-size: var(--fs-xxs);
+			color: var(--text-tertiary);
+			cursor: pointer;
+			white-space: nowrap;
+			&:hover { color: var(--accent); }
+		}
+	}
+}
+
+/* ⓘ：解释性文字的收口，图标本身不带任何常驻文案 */
+.info {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 14px;
+	height: 14px;
+	flex-shrink: 0;
+	font-size: 11px;
+	line-height: 1;
+	color: var(--text-tertiary);
+	border: 1px solid var(--border-strong);
+	border-radius: 50%;
+	cursor: help;
+	user-select: none;
+	&:hover { color: var(--accent); border-color: var(--accent); }
+}
+
+/* ---------- 区块 ---------- */
+.section {
+	margin-bottom: 22px;
+	border: 1px solid var(--border);
+	border-radius: var(--r-2xl);
+	background-color: var(--bg-sub1);
+	overflow: hidden;
+	&:last-child { margin-bottom: 0; }
+	.sectionHead {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		min-height: 34px;
+		padding: 0 14px;
+		background-color: var(--bg-sub1-header);
+		border-bottom: 1px solid var(--border);
+		.sectionTitle {
+			font-size: var(--fs-xs);
+			font-weight: 600;
+			color: var(--text-secondary);
+		}
+		.sectionAction {
+			margin-left: auto;
+			display: flex;
+			align-items: center;
+			gap: 8px;
+		}
+	}
+	.sectionBody { display: flex; flex-direction: column; }
+}
+
+/* ---------- 设置行 ---------- */
+.row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 48px;
+	padding: 7px 14px;
+	&.tall { min-height: 56px; }
+	.rowLabel {
+		flex: 1 0 auto;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		.rowLabelLine {
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			.rowTitle {
+				font-size: var(--fs-s);
+				color: var(--text-secondary);
+			}
+		}
+		.rowHint {
+			font-size: var(--fs-xxs);
+			color: var(--text-tertiary);
+			line-height: 1.5;
+		}
+	}
+	.rowControl {
+		flex: 1 1 auto;
+		/* flex-basis: 280px; */
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		min-width: 0;
+		.rowValue {
+			font-size: var(--fs-xs);
+			color: var(--text-tertiary);
+			text-align: right;
+			word-break: break-all;
+		}
+		ffbox-dropdown-input {
+			width: 300px;
+		}
+	}
+}
+.sectionBody .row + .row { border-top: 1px solid var(--border); }
+
+/* 一行里的多个小控件（状态 + 开关 / 输入框 + 清除链接 / 勾选框 + 文字） */
+.inlineControls {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.editorActions {
+	display: flex;
+	gap: 10px;
+	margin-top: 4px;
+}
+
+/* FFBox-UI RadioList 的容器：横向档位切换，宽度跟随控件列，选项多了自然换行。
+   组件把 .radioList 暴露为 part="radioList"，这里用 ::part 把按钮组推到设置行右侧；
+   组件内部横向默认 flex-start，外部树的 ::part 声明在级联里优先。 */
+.radioBox {
+	flex: 1 1 auto;
+	min-width: 0;
+	ffbox-radio-list { display: block; }
+}
+.radioBox ffbox-radio-list::part(radioList) { justify-content: flex-end; }
+
+/* ---------- 表格（模型页为样例，插件 / MCP / 用户共用） ---------- */
+.tableWrap {
+	border: 1px solid var(--border);
+	border-radius: var(--r-2xl);
+	background-color: var(--bg-sub1);
+	overflow: hidden;
+	.table {
+		width: 100%;
+		border-collapse: collapse;
+		table-layout: fixed;
+		thead th {
+			padding: 0 14px;
+			height: 36px;
+			background-color: var(--bg-sub1-header);
+			border-bottom: 1px solid var(--border);
+			font-size: var(--fs-xxs);
+			font-weight: 600;
+			color: var(--text-tertiary);
+			text-align: left;
+			white-space: nowrap;
+		}
+		tbody tr { border-bottom: 1px solid var(--border); }
+		tbody tr:last-child { border-bottom: none; }
+		tbody td {
+			height: 44px;
+			padding: 6px 14px;
+			vertical-align: middle;
+			font-size: var(--fs-xs);
+			color: var(--text-secondary);
+		}
+		tbody tr.tableOpen { background-color: var(--accent-soft); }
+		tbody tr.tableEdit > td { padding: 0; background-color: var(--bg-sub1-header); }
+	}
+}
+.tableEmpty {
+	padding: 24px 14px;
+	text-align: center;
+	font-size: var(--fs-xs);
+	color: var(--text-tertiary);
+}
+
+/* ---------- 表格行内展开 / 收起动画（模型 · 插件 · MCP 共用） ---------- */
+@keyframes expandIn {
+	from { opacity: 0; transform: translateY(-8px); }
+	to { opacity: 1; transform: translateY(0); }
+}
+@keyframes expandOut {
+	from { opacity: 1; transform: translateY(0); }
+	to { opacity: 0; transform: translateY(-8px); }
+}
+.expandAnim {
+	animation: expandIn 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.expandClosing .expandAnim {
+	animation: expandOut 180ms ease-in both;
+}
+@media (prefers-reduced-motion: reduce) {
+	.expandAnim, .expandClosing .expandAnim { animation-duration: 1ms; }
+}
+.tableStrong {
+	font-size: var(--fs-s);
+	font-weight: 600;
+	color: var(--text-primary);
+}
+.tableMuted { color: var(--text-tertiary); }
+.tableMono, .mono {
+	font-family: var(--font-mono);
+}
+.tableUrl {
+	display: block;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: var(--fs-xxs);
+	color: var(--text-secondary);
+}
+.tableSub {
+	margin-top: 2px;
+	font-size: var(--fs-xxxs);
+	color: var(--text-tertiary);
+}
+.tableActions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 12px;
+}
+.tableAction {
+	padding: 0;
+	border: none;
+	background: none;
+	font-family: var(--font-ui);
+	font-size: var(--fs-xxs);
+	color: var(--info);
+	cursor: pointer;
+	white-space: nowrap;
+	transition: color var(--dur-fast);
+	&:hover { color: var(--accent); }
+	&:disabled { color: var(--text-disabled); cursor: default; }
+	&.tableActionDanger {
+		color: var(--text-tertiary);
+		&:hover { color: var(--danger); }
+	}
+}
+
+/* 状态：圆点 / 徽章 / 彩色文字，颜色一律走语义令牌 */
+.status {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: var(--fs-xxs);
+	white-space: nowrap;
+	.statusDot {
+		width: 6px;
+		height: 6px;
+		flex-shrink: 0;
+		border-radius: 50%;
+		background-color: currentColor;
+	}
+}
+.statusOk { color: var(--success); }
+.statusWarn { color: var(--accent); }
+.statusInfo { color: var(--info); }
+.statusError { color: var(--danger); }
+.statusMuted { color: var(--text-tertiary); }
+.badge {
+	display: inline-block;
+	padding: 2px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--r-full);
+	background-color: var(--bg-chip);
+	font-size: var(--fs-xxxs);
+	font-weight: 600;
+	color: var(--text-secondary);
+	white-space: nowrap;
+}
+.chipList { display: flex; flex-wrap: wrap; gap: 5px; }
+.chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 100%;
+	padding: 2px 7px;
+	border: 1px solid var(--border);
+	border-radius: var(--r-md);
+	background-color: var(--bg-chip);
+	font-size: var(--fs-xxxs);
+	color: var(--text-secondary);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	.chipDot {
+		width: 5px;
+		height: 5px;
+		flex-shrink: 0;
+		border-radius: 50%;
+		background-color: var(--accent);
+		&.chipDotEco { background-color: var(--info); }
+	}
+	&.chipMore { background-color: transparent; border-style: dashed; color: var(--text-tertiary); }
+}
+
+/* 提示词页：整块文本域 + 底部一行的字数 / 自动写入说明 */
+.varsLink {
+	font-size: var(--fs-xxs);
+	color: var(--info);
+	cursor: help;
+	&:hover { color: var(--accent); }
+}
+.sectionPrompt {
+	display: flex;
+	flex-direction: column;
+	.textarea {
+		min-height: 360px;
+		border: none;
+		border-radius: 0;
+		background-color: var(--bg-sub1);
+		&:focus { box-shadow: none; }
+	}
+	.promptFoot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 8px 14px;
+		border-top: 1px solid var(--border);
+		font-size: var(--fs-xxs);
+		color: var(--text-tertiary);
+	}
+}
+
+/* ---------- 输入小件（表格内联编辑 / 多行文本） ---------- */
+.input {
+	width: 100%;
+	height: 30px;
+	padding: 0 9px;
+	border: 1px solid var(--border-input);
+	border-radius: var(--r-md);
+	background-color: var(--bg-input);
+	color: var(--text-primary);
+	font-family: var(--font-ui);
+	font-size: var(--fs-xs);
+	outline: none;
+	&::placeholder { color: var(--text-placeholder); }
+	&:focus { border-color: var(--accent); box-shadow: var(--ring); }
+	&:disabled { opacity: 0.6; cursor: default; }
+}
+.textarea {
+	width: 100%;
+	min-height: 120px;
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--r-md);
+	background-color: var(--codeBg);
+	color: var(--text-primary);
+	font-family: var(--font-mono);
+	font-size: var(--fs-xs);
+	line-height: 1.6;
+	outline: none;
+	resize: vertical;
+	&:focus { border-color: var(--accent); }
+	&.textareaError { border-color: var(--danger); }
+}
+.notice {
+	margin-top: 10px;
+	padding: 8px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--r-md);
+	font-size: var(--fs-xxs);
+	color: var(--success);
+	&.noticeError {
+		color: var(--danger);
+		background-color: var(--danger-soft);
+		border-color: var(--danger-soft-border);
+	}
+}
+
+/* ---------- FFBox-UI 控件在行内的布局适配 ---------- */
+.ffboxDropdown, .ffboxInput { display: block; width: 100%; }
+.ffboxInput { margin: -15px 0; }
+
+/* ---------- 兼容旧组件（「用量」Tab 不在本次重构范围内，先留这三个别名） ---------- */
+.settingGroup { display: flex; flex-direction: column; gap: 2px; margin-bottom: 22px; }
 .settingGroup-label {
 	font-size: 13.5px;
 	font-weight: 600;
 	color: var(--text-primary);
 	margin-bottom: 8px;
 }
-.settingGroup-desc {
-	font-size: var(--fs-s);
-	color: var(--text-placeholder);
-	margin-bottom: 8px;
-}
-/* 一行设置：标签（可带说明）在左，控件在右。
-   title 既可能直接挂在行上、也可能在 label 里，所以收在 .settingRow 下用后代选择器。 */
-.settingRow {
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	min-height: 40px;
-	.label {
-		flex: 1;
-		min-width: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		.desc {
-			font-size: var(--fs-xs);
-			color: var(--text-placeholder);
-		}
-	}
-	.title {
-		font-size: var(--fs-s);
-		color: var(--text-secondary);
-	}
-	/* 没有控件、只显示一个值的行 */
-	.value {
-		flex-shrink: 0;
-		font-size: var(--fs-s);
-		color: var(--text-placeholder);
-	}
-}
-/* ---------- 分段控件（主题 / 密度 / 强调色 / 日志等级都长这样） ---------- */
-.segmented {
-	display: inline-flex;
-	align-items: center;
-	gap: 2px;
-	flex-shrink: 0;
-	padding: 3px;
-	border-radius: var(--r-lg);
-	border: 1px solid var(--border-input);
-	background-color: var(--segmented-track);
-	.item {
-		height: 24px;
-		padding: 0 12px;
-		border-radius: 5px;
-		font-size: var(--fs-xs);
-		font-weight: 500;
-		color: var(--text-tertiary);
-		white-space: nowrap;
-		transition: background-color var(--dur-fast), color var(--dur-fast);
-		&:hover {
-			color: var(--text-primary);
-		}
-		&.active {
-			background-color: var(--segmented-active);
-			color: var(--text-primary);
-		}
-	}
-}
-/* ---------- 多行文本（JSON / 提示词） ---------- */
-.jsonTextarea {
-	width: 100%;
-	min-height: 120px;
-	padding: 10px 12px;
-	border: 1px solid var(--border);
-	border-radius: 8px;
-	background-color: var(--codeBg);
-	color: var(--fontColor);
-	font-family: "Cascadia Code", "Fira Code", "Monaco", "Menlo", monospace;
-	font-size: 12px;
-	line-height: 1.6;
-	outline: none;
-	resize: vertical;
-	transition: border-color 0.15s;
-	&:focus {
-		border-color: var(--primary);
-	}
-	&.error {
-		border-color: var(--error);
-	}
-}
-/* ---------- 通用小件 ---------- */
 .btnSecondary {
 	padding: 6px 12px;
-	border-radius: 6px;
+	border-radius: var(--r-md);
 	background-color: hwb(var(--bg90) / 1);
 	color: var(--fontColor);
-	font-size: 12px;
-	transition: all 0.15s;
-	&:hover {
-		background-color: hwb(var(--bg88) / 1);
-	}
-}
-.mono {
-	font-family: "Cascadia Code", "Fira Code", "Monaco", "Menlo", monospace;
-}
-/* 退场动画：分段控件 + 预览按钮并排（主题较多时分段控件自己换行）。
-   ⚠️ 这条是 .segmented 的变体，必须和 .segmented 放在同一个 module：
-   CSS Module 的类名按文件哈希，跨文件写后代选择器会对不上。 */
-.exitTheme {
-	display: flex;
-	align-items: center;
-	justify-content: flex-end;
-	flex-wrap: wrap;
-	gap: 10px;
-	max-width: 62%;
-	.segmented {
-		flex-wrap: wrap;
-		row-gap: 3px;
-		justify-content: flex-end;
-	}
-}
-/* ---------- 媒体 Tab / 模型页的视频编码单选（两个 Tab 共用） ---------- */
-.mediaRadio,
-.codecRadio {
-	width: 210px;
-	height: 128px;
-	flex: 0 0 auto;
-	overflow: hidden;
-	border-radius: var(--r-sm);
-	border: 1px solid var(--border);
-}
-.codecRadio {
-	width: 240px;
-	height: 148px;
-}
-.mediaOptionList {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	margin-top: 8px;
-}
-.mediaOptionDesc {
 	font-size: var(--fs-xs);
-	color: var(--text-placeholder);
-	line-height: 1.6;
+	transition: background-color var(--dur-fast);
+	&:hover { background-color: hwb(var(--bg88) / 1); }
 }

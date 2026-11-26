@@ -117,6 +117,32 @@
 					font-weight: 500;
 				}
 			}
+			/* 写入反馈：本机青蓝 / 服务绿色 / 写入中琥珀 / 失败红色。
+			   底色与描边都由 currentColor 混出来，深浅主题自动跟随，不引入新令牌。 */
+			.saveBadge {
+				margin-left: auto;
+				flex-shrink: 0;
+				display: inline-flex;
+				align-items: center;
+				gap: 6px;
+				height: 26px;
+				padding: 0 11px;
+				border: 1px solid color-mix(in srgb, currentColor 34%, transparent);
+				border-radius: var(--r-full);
+				background-color: color-mix(in srgb, currentColor 10%, var(--bg-app));
+				font-size: var(--fs-xxs);
+				white-space: nowrap;
+				pointer-events: none;
+				opacity: 1;
+				transform: none;
+				transition: opacity 0.26s ease, transform 0.26s ease;
+				&[data-kind="local"] { color: var(--info); }
+				&[data-kind="service"] { color: var(--success); }
+				&[data-kind="writing"] { color: var(--accent); }
+				&[data-kind="failed"] { color: var(--danger); }
+				&.saveBadgeHidden { opacity: 0; transform: translateY(-3px); }
+				.saveBadgeIcon { font-size: var(--fs-xs); line-height: 1; }
+			}
 		}
 		.settingsDivider {
 			height: 1px;
@@ -129,7 +155,7 @@
 			overflow-y: auto;
 			display: flex;
 			flex-direction: column;
-			gap: 20px;
+			gap: 0;
 			padding: 20px var(--section-pad-lr) 28px;
 		}
 		.deco {

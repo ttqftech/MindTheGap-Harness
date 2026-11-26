@@ -1,14 +1,14 @@
 /* ==========================================================================
-   外观 Tab — 本机组。这里每一项都只写 localStorage（themeMode / ui.*），
+   外观 Tab — 本机组。每一项都只写 localStorage（themeMode / ui.*），
    不惊动 Agent Service，换一台设备或连到别的服务都不会带过去。
    ⚠️ 聊天用的模式 / 模型 / 强度 / 安全性是会话级数据，默认模板在「服务」Tab。
    ========================================================================== */
 
-import common from './SettingsCommon.module.css';
 import { state, actions } from '@mainview/stores';
 import { setAppTheme } from '@mainview/logic/appCommands';
 import { EXIT_THEME_OPTIONS, previewExitTheme, themeById } from '@mainview/App/ExitOverlay';
-import { Segmented } from './SettingsCommon';
+import { PageHeader, Section, Row, RadioSwitch } from './SettingsCommon';
+import common from './SettingsCommon.module.css';
 
 const THEME_OPTIONS = [
 	{ value: 'dark', label: '深色' },
@@ -16,75 +16,38 @@ const THEME_OPTIONS = [
 	{ value: 'system', label: '跟随系统' },
 ] as const;
 
-const DENSITY_OPTIONS = [
-	{ value: 'compact', label: '紧凑' },
-	{ value: 'standard', label: '标准' },
-	{ value: 'comfortable', label: '宽松' },
-] as const;
-
-const ACCENT_OPTIONS = [
-	{ value: 'amber', label: '琥珀' },
-	{ value: 'blue', label: '靛蓝' },
-	{ value: 'teal', label: '青碧' },
-	{ value: 'violet', label: '紫罗兰' },
-] as const;
-
 export function AppearanceTab() {
 	return (
-		<>
-			<div class={common.settingGroup}>
-				<div class={common['settingGroup-label']}>外观</div>
+		<div class={common.page}>
+			{/* 主题、退场动画与界面语言都只写当前设备的 localStorage，不会同步到 Agent Service */}
+			<PageHeader title="外观" note="此页设置将保存在 localStorage" />
+			{/* 外观设置改动即生效，不需要保存；主题跟随系统时会随 Windows 的深浅色切换。 */}
+			<Section title="显示">
+				{/* 深色 / 浅色 / 跟随系统，选择本身存在 localStorage.colorTheme。 */}
+				<Row label="主题">
+					<RadioSwitch
+						options={THEME_OPTIONS}
+						value={state.themeMode}
+						onChange={(mode) => setAppTheme(mode)}
+					/>
+				</Row>
+				<Row label="语言" value="简体中文" />
+			</Section>
 
-				<div class={common.settingRow}>
-					<span class={common.title}>主题</span>
-					<Segmented options={THEME_OPTIONS} value={state.themeMode} onChange={(mode) => setAppTheme(mode)} />
-				</div>
-
-				<div class={common.settingRow}>
-					<div class={common.label}>
-						<span class={common.title}>界面密度</span>
-						<span class={common.desc}>影响列表行高、区块间距与正文字号</span>
-					</div>
-					<Segmented options={DENSITY_OPTIONS} value={state.ui.density} onChange={(v) => actions.setDensity(v)} />
-				</div>
-
-				<div class={common.settingRow}>
-					<div class={common.label}>
-						<span class={common.title}>强调色</span>
-						<span class={common.desc}>按钮、选中态与运行指示灯的颜色</span>
-					</div>
-					<Segmented options={ACCENT_OPTIONS} value={state.ui.accent} onChange={(v) => actions.setAccent(v)} />
-				</div>
-
-				<div class={common.settingRow}>
-					<div class={common.label}>
-						<span class={common.title}>退场动画</span>
-						<span class={common.desc}>{themeById(state.ui.exitTheme).desc}</span>
-					</div>
-					<div class={common.exitTheme}>
-						<Segmented
-							options={EXIT_THEME_OPTIONS}
-							value={state.ui.exitTheme}
-							onChange={(v) => actions.setExitTheme(v)}
-						/>
-						<button
-							class={common.btnSecondary}
-							onclick={() => previewExitTheme(state.ui.exitTheme)}
-						>
-							预览
-						</button>
-					</div>
-				</div>
-
-				<div class={common.settingRow}>
-					<div class={common.label}>
-						<span class={common.title}>语言</span>
-						<span class={common.desc}>应用界面语言（暂只支持中文）</span>
-					</div>
-					<span class={common.value}>简体中文</span>
-				</div>
-			</div>
-
-		</>
+			<Section title="退场动画" tip={`关闭窗口时播放的一段动画。当前主题：${themeById(state.ui.exitTheme).desc}`}>
+				<Row label="退出主题">
+					<RadioSwitch
+						options={EXIT_THEME_OPTIONS}
+						value={state.ui.exitTheme}
+						onChange={(value) => actions.setExitTheme(value)}
+					/>
+				</Row>
+				<Row label="预览退场效果">
+					<ffbox-button size="small" onclick={() => previewExitTheme(state.ui.exitTheme)}>
+						播放预览
+					</ffbox-button>
+				</Row>
+			</Section>
+		</div>
 	);
 }

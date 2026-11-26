@@ -11,7 +11,7 @@ import { state, actions, loadConversationCtx, refreshConversationMeta, isConvers
 import { stopRun } from '@mainview/logic/runController';
 import { windowControls } from '@mainview/bridges/localBridge';
 import { addFolderViaDialog, editCopy, editPaste, editSelectAll, newConversation, openUserDataDir, setAppTheme, showAbout } from '@mainview/logic/appCommands';
-import type { Accent, Density, ThemeMode } from '@mainview/theme/theme';
+import type { ThemeMode } from '@mainview/theme/theme';
 
 export interface AppMenuGroup {
 	id: string;
@@ -59,19 +59,6 @@ const THEME_OPTIONS: Array<{ id: ThemeMode; label: string }> = [
 	{ id: 'system', label: '跟随系统' },
 ];
 
-const DENSITY_OPTIONS: Array<{ id: Density; label: string }> = [
-	{ id: 'compact', label: '紧凑' },
-	{ id: 'standard', label: '标准' },
-	{ id: 'comfortable', label: '宽松' },
-];
-
-const ACCENT_OPTIONS: Array<{ id: Accent; label: string }> = [
-	{ id: 'amber', label: '琥珀' },
-	{ id: 'blue', label: '靛蓝' },
-	{ id: 'teal', label: '青碧' },
-	{ id: 'violet', label: '紫罗兰' },
-];
-
 /** 当前会话（没有会话时返回 null） */
 function activeConversation() {
 	return state.conversations.find((c) => c.id === state.activeConversationId) ?? null;
@@ -111,20 +98,6 @@ export const APP_MENUS_bak: AppMenuGroup[] = [
 				label: '主题',
 				subMenu: THEME_OPTIONS.map((o) =>
 					radio(`theme:${o.id}`, o.label, state.themeMode === o.id, () => setAppTheme(o.id)),
-				),
-			},
-			{
-				type: 'submenu',
-				label: '界面密度',
-				subMenu: DENSITY_OPTIONS.map((o) =>
-					radio(`density:${o.id}`, o.label, state.ui.density === o.id, () => actions.setDensity(o.id)),
-				),
-			},
-			{
-				type: 'submenu',
-				label: '强调色',
-				subMenu: ACCENT_OPTIONS.map((o) =>
-					radio(`accent:${o.id}`, o.label, state.ui.accent === o.id, () => actions.setAccent(o.id)),
 				),
 			},
 			sep(),

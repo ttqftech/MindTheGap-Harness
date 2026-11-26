@@ -1,6 +1,6 @@
 {
 	"name": "ffbox-ui",
-	"version": "0.7.0",
+	"version": "0.7.1",
 	"description": "FFBox UI component library based on Lit Web Components（本地 vendor 副本，来源 A:\\Code\\FFBox\\FFBox-UI）",
 	"type": "module",
 	"main": "./dist/esm/ffbox-ui-autoregister.js",

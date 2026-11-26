@@ -1,10 +1,18 @@
 /* ==========================================================================
-   设置面板各 Tab 共用的小组件与工具。
-   只放被两个以上 Tab 用到的东西；只服务某一个 Tab 的留在它自己的 tsx 里。
-   ========================================================================== */
+   设置面板各 Tab 共用的骨架组件。
 
-import { For } from 'solid-js';
-import type { MenuItem } from 'ffbox-ui';
+   八个 Tab 一律由这几种零件拼出来（设计稿「设置面板 · 统一规范」）：
+     PageHeader  页标题 + 右上角说明 / 操作 + ⓘ
+     Section     浅灰标题条 + 一行行的设置项；长说明一律进 ⓘ tooltip
+     Row         标签在左、控件在右，控件列固定宽度
+     RadioSwitch 横排档位切换统一改用 FFBox-UI 的 ffbox-radio-list
+     Table*      表头浅灰、行高 44、只留横线、操作列文字按钮（删除 hover 才变红）
+
+   颜色 / 字号全部吃 theme.css 的语义令牌，这里不定义任何新色值。
+   -------------------------------------------------------------------------- */
+
+import { createEffect, createSignal, onCleanup, Show, untrack, type JSX } from 'solid-js';
+import { useTooltip, type MenuItem, type TooltipPosition } from 'ffbox-ui';
 import common from './SettingsCommon.module.css';
 
 export function XIcon() {
@@ -13,29 +21,6 @@ export function XIcon() {
 			<line x1="18" y1="6" x2="6" y2="18"/>
 			<line x1="6" y1="6" x2="18" y2="18"/>
 		</svg>
-	);
-}
-
-/** 分段控件（主题 / 密度 / 强调色 / 日志等级都长这样） */
-export function Segmented<T extends string>(props: {
-	options: ReadonlyArray<{ value: T; label: string }>;
-	value: T;
-	onChange: (value: T) => void;
-}) {
-	return (
-		<div class={common.segmented}>
-			<For each={props.options}>
-				{(opt) => (
-					<button
-						class={common.item}
-						classList={{ [common.active]: props.value === opt.value }}
-						onclick={() => props.onChange(opt.value)}
-					>
-						{opt.label}
-					</button>
-				)}
-			</For>
-		</div>
 	);
 }
 
@@ -53,4 +38,192 @@ export function labelOf(options: readonly { value: string; label: string }[], va
 export function radioValue(e: CustomEvent<unknown>): string {
 	const detail = e.detail as { value?: string } | string | undefined;
 	return typeof detail === 'string' ? detail : (detail?.value ?? '');
+}
+
+/** ⓘ：所有解释性文字的唯一落点，hover 交给 FFBox-UI 的单例 tooltip */
+export function InfoIcon(props: { tip: string; position?: TooltipPosition }) {
+	return (
+		<span class={common.info} aria-label="说明" {...useTooltip(props.tip, props.position ?? 'tl')}>
+			ⓘ
+		</span>
+	);
+}
+
+/** 页头：标题在左；右侧放常驻短说明 / 操作按钮 / 页面级 ⓘ */
+export function PageHeader(props: {
+	title: string;
+	badge?: string;
+	note?: string;
+	noteTip?: string;
+	actions?: JSX.Element;
+	tip?: string;
+}) {
+	return (
+		<div class={common.pageHead}>
+			<div class={common.pageTitle}>
+				{props.title}
+				<Show when={props.badge}><span class={common.countPill}>{props.badge}</span></Show>
+			</div>
+			<div class={common.pageRight}>
+				<Show when={props.note}>
+					<span class={common.pageNote}>{props.note}</span>
+				</Show>
+				{props.actions}
+				<Show when={props.noteTip || props.tip}>
+					<InfoIcon tip={(props.noteTip || props.tip)!} position="tl" />
+				</Show>
+			</div>
+		</div>
+	);
+}
+
+/** 区块：标题条 + 若干行。行与行之间只有 1px 横线，组与组之间留 22px */
+export function Section(props: {
+	title: string;
+	tip?: string;
+	action?: JSX.Element;
+	children: JSX.Element;
+}) {
+	return (
+		<section class={common.section}>
+			<div class={common.sectionHead}>
+				<span class={common.sectionTitle}>{props.title}</span>
+				<Show when={props.tip}><InfoIcon tip={props.tip!} /></Show>
+				<Show when={props.action}><div class={common.sectionAction}>{props.action}</div></Show>
+			</div>
+			<div class={common.sectionBody}>{props.children}</div>
+		</section>
+	);
+}
+
+/** 一行设置：标签（可带 ⓘ 与浅色小字）在左，控件 / 只读值在右 */
+export function Row(props: {
+	label: string;
+	tip?: string;
+	hint?: string;
+	value?: string;
+	tall?: boolean;
+	children?: JSX.Element;
+}) {
+	return (
+		<div class={common.row} classList={{ [common.tall]: props.tall }}>
+			<div class={common.rowLabel}>
+				<div class={common.rowLabelLine}>
+					<span class={common.rowTitle}>{props.label}</span>
+					<Show when={props.tip}><InfoIcon tip={props.tip!} /></Show>
+				</div>
+				<Show when={props.hint}><span class={common.rowHint}>{props.hint}</span></Show>
+			</div>
+			<div class={common.rowControl}>
+				<Show when={props.value !== undefined} fallback={props.children}>
+					<span class={common.rowValue}>{props.value}</span>
+				</Show>
+			</div>
+		</div>
+	);
+}
+
+/**
+ * 档位切换：统一用 FFBox-UI 的 RadioList，靠 data-direction="row" 让它横排
+ * （组件默认 flex-direction: column + min-height: 120px；横向规则是 FFBox-UI 组件内建的）。
+ * 选项多时自然换行，不再用固定高宽把竖排列表框住。
+ */
+export function RadioSwitch<T extends string>(props: {
+	options: readonly { value: T; label: string }[];
+	value: T;
+	onChange: (value: T) => void;
+}) {
+	return (
+		<div class={common.radioBox}>
+			<ffbox-radio-list
+				data-direction="row"
+				prop:list={props.options.map((option) => ({ value: option.value, caption: option.label }))}
+				prop:value={props.value}
+				onchange={(e) => {
+					const value = radioValue(e) as T;
+					if (value) props.onChange(value);
+				}}
+			/>
+		</div>
+	);
+}
+
+/** 表格操作列的文字按钮：常态是链接色，删除只在 hover 时变危险色 */
+export function TableAction(props: {
+	label: string;
+	danger?: boolean;
+	disabled?: boolean;
+	title?: string;
+	onclick: () => void;
+}) {
+	return (
+		<button
+			type="button"
+			class={common.tableAction}
+			classList={{ [common.tableActionDanger]: props.danger }}
+			title={props.title}
+			disabled={props.disabled}
+			onclick={props.onclick}
+		>
+			{props.label}
+		</button>
+	);
+}
+
+/**
+ * 表格行内展开：进入淡入下滑、收起淡出上移。收起时延迟卸载，等动画播完再移除 DOM，
+ * 模型 / 插件 / MCP 三张表共用。children 传函数，保证只在挂载时求值一次。
+ */
+export function ExpandRow(props: {
+	when: boolean;
+	colSpan?: number;
+	children: () => JSX.Element;
+}) {
+	const [mounted, setMounted] = createSignal(props.when);
+	const [closing, setClosing] = createSignal(false);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+
+	createEffect(() => {
+		if (props.when) {
+			clearTimeout(timer);
+			setClosing(false);
+			setMounted(true);
+		} else if (untrack(mounted)) {
+			setClosing(true);
+			timer = setTimeout(() => setMounted(false), 180);
+		}
+	});
+	onCleanup(() => clearTimeout(timer));
+
+	return (
+		<Show when={mounted()}>
+			<tr class={common.tableEdit} classList={{ [common.expandClosing]: closing() }}>
+				<td colspan={props.colSpan ?? 5}>
+					<div class={common.expandAnim}>{props.children()}</div>
+				</td>
+			</tr>
+		</Show>
+	);
+}
+
+/** 表格里的状态文字 / 圆点 */
+const STATUS_CLASS_KEY: Record<string, string> = {
+	ok: 'statusOk',
+	warn: 'statusWarn',
+	info: 'statusInfo',
+	error: 'statusError',
+	muted: 'statusMuted',
+};
+
+export function StatusText(props: {
+	kind?: 'ok' | 'warn' | 'info' | 'error' | 'muted';
+	dot?: boolean;
+	children: JSX.Element;
+}) {
+	return (
+		<span class={`${common.status} ${common[STATUS_CLASS_KEY[props.kind ?? 'muted']]}`}>
+			<Show when={props.dot}><span class={common.statusDot} /></Show>
+			{props.children}
+		</span>
+	);
 }

@@ -2,7 +2,7 @@
  * 侧边栏样式（设计稿：264px 宽，列表行 30px，分组 6px 圆角）
  *
  * 行高 / 内边距都走密度令牌（--row-h / --section-pad-lr），
- * 换 .densityXxx 时整条侧栏一起变。
+ * 行高 / 间距走 :root 的尺寸令牌。
  */
 
 .sidebar {

@@ -2522,7 +2522,7 @@ var FFBoxUI = (function(exports) {
     }
     render() {
       return b`
-			<div class="radioList">
+			<div class="radioList" part="radioList">
 				${this.list.map((item, index) => this._renderItem(item, index))}
 			</div>
 		`;
@@ -2608,9 +2608,20 @@ var FFBoxUI = (function(exports) {
 			box-sizing: border-box;
 			height: 100%;
 			min-height: 120px;
-			padding: 16px;
 			gap: 6px;
 			isolation: isolate;
+		}
+
+		:host([data-direction="row"]) .radioList {
+			flex-direction: row;
+			height: auto;
+			min-height: 0;
+			justify-content: flex-start;
+			align-content: flex-start;
+		}
+
+		:host([data-direction="row"]) .item {
+			flex: 0 0 auto;
 		}
 
 		.item {

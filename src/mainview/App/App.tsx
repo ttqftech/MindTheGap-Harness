@@ -1,6 +1,6 @@
-import { onMount, onCleanup, createEffect, Show } from 'solid-js';
+import { onMount, onCleanup, Show } from 'solid-js';
 import type { FFBoxThemeProvider } from 'ffbox-ui';
-import { initTheme, resolvedTheme, applyDensity, applyAccent } from '@mainview/theme/theme';
+import { initTheme, resolvedTheme } from '@mainview/theme/theme';
 import TitleBar from './TitleBar/TitleBar';
 import Sidebar from './SideBar/Sidebar';
 import ChatView from './ChatView/ChatView';
@@ -80,10 +80,6 @@ export default function App() {
 	onCleanup(() => {
 		setFFBoxContainer(undefined);
 	});
-
-	// 界面密度 / 强调色：store 是真相源，这里落到 <html> 的类名上（令牌见 theme/theme.css）
-	createEffect(() => applyDensity(state.ui.density));
-	createEffect(() => applyAccent(state.ui.accent));
 
 	// 全局快捷键：外壳级命令，和标题栏菜单走同一批 appCommands
 	const onKeyDown = (e: KeyboardEvent) => {

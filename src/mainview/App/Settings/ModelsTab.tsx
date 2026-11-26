@@ -1,19 +1,21 @@
 /* ---------- 模型 Tab — 服务端组 ----------
-   设计稿：docs/设计-模型设置页重设计.html
+   设置页表格的样例：提供商 / API 格式 / 请求地址 / 模型 / 操作五列，
+   表头浅灰、行高 44、只留横线、操作列统一文字按钮（删除 hover 才变危险色）。
    三条硬规则：
-   ① 列表是表格（提供商 / API 格式 / 请求地址 / 模型 / 操作）：URL 等宽截断，模型是带角色圆点的小胶囊
-   ② **没有保存按钮**：任何改动直接进 store，由 `scheduleSaveBackend` 防抖落盘
-   ③ 「编辑」= 就地拉高当前行（同时只展开一行）；旁边「复制」一键克隆（含模型目录与参数）
+   ① 没有保存按钮：任何改动直接进 store，由 `scheduleSaveBackend` 防抖落盘；
+      写入反馈统一显示在设置 Tab 栏右侧，这里不再自带「✓ 已生效」
+   ② 「编辑」= 就地拉高当前行（同时只展开一行）；旁边「复制」一键克隆（含模型目录与参数）
+   ③ 解释性文字交 ⓘ tooltip：不写英式 overline、不写底部脚注
    -------------------------------------------------------------------------- */
 
-import { createEffect, createSignal, For, onCleanup, Show, untrack, type JSX } from 'solid-js';
+import { createEffect, createSignal, For, Show, untrack, type JSX } from 'solid-js';
 import { state, actions } from '@mainview/stores';
 import type { ModelProvider } from '@mainview/stores';
 import type { AudioApi, ModelProviderModel, VideoCodec } from '@shared/agent';
 import { AUDIO_API_OPTIONS, DEFAULT_THINKING_PARAM, VIDEO_CODEC_OPTIONS } from '@shared/agent';
 import { confirmMsgbox, alertMsgbox } from '@mainview/bridges/ffboxBridge';
 import { testProviderModel } from '@mainview/bridges/agentBridge';
-import { XIcon, radioValue } from './SettingsCommon';
+import { XIcon, radioValue, PageHeader, TableAction, ExpandRow } from './SettingsCommon';
 import common from './SettingsCommon.module.css';
 import styles from './ModelsTab.module.css';
 
@@ -59,17 +61,17 @@ function ModelChips(props: { models: ModelProviderModel[] }) {
 	const shown = () => props.models.slice(0, 2);
 	const rest = () => props.models.length - shown().length;
 	return (
-		<div class={styles.mChips}>
+		<div class={common.chipList}>
 			<For each={shown()}>
 				{(m) => (
-					<span class={styles.mChip} title={m.id ? `${modelLabel(m)} · ${m.id}` : '未填写模型名称'}>
-						<span class={`${styles.dot}${m.role === 'economy' ? ` ${styles.eco}` : ''}`} />
+					<span class={common.chip} title={m.id ? `${modelLabel(m)} · ${m.id}` : '未填写模型名称'}>
+						<span class={`${common.chipDot}${m.role === 'economy' ? ` ${common.chipDotEco}` : ''}`} />
 						{modelLabel(m)}
 					</span>
 				)}
 			</For>
 			<Show when={rest() > 0}>
-				<span class={`${styles.mChip} ${styles.more}`}>+{rest()}</span>
+				<span class={`${common.chip} ${common.chipMore}`}>+{rest()}</span>
 			</Show>
 		</div>
 	);
@@ -85,7 +87,6 @@ function ModelRow(props: {
 	provider: ModelProvider;
 	model: ModelProviderModel;
 	index: () => number;
-	onSaved: () => void;
 	onRemove: () => void;
 }) {
 	const [jsonText, setJsonText] = createSignal(JSON.stringify(props.model.customParams ?? {}, null, 2));
@@ -108,7 +109,6 @@ function ModelRow(props: {
 
 	const patch = (p: Partial<ModelProviderModel>) => {
 		actions.updateProviderModel(props.provider.id, props.index(), p);
-		props.onSaved();
 	};
 
 	/** 上下文窗口：只收数字，清空 = 用默认值 */
@@ -254,24 +254,22 @@ function ModelRow(props: {
 					</div>
 				</Field>
 
-				<Field label="支持图片输入">
-					<label class={styles.checkLine}>
-						<ffbox-checkbox prop:checked={!!props.model.supportsImage} onchange={(e) => patch({ supportsImage: e.detail === true })} />
-						<span>该模型可以接收图片</span>
+				<Field label="静画能力">
+					<label class={styles.checkLine} onclick={() => patch({ supportsImage: !props.model.supportsImage })}>
+						<ffbox-checkbox prop:checked={!!props.model.supportsImage} />
+						<span>该模型支持接收静态图画</span>
 					</label>
 				</Field>
 
-				<Field label="支持视频输入">
-					<label class={styles.checkLine}>
-						<ffbox-checkbox prop:checked={!!props.model.supportsVideo} onchange={(e) => patch({ supportsVideo: e.detail === true })} />
-						<span>该模型可以接收视频（转码后的 mp4 本体）</span>
+				<Field label="动画能力">
+					<label class={styles.checkLine} onclick={() => patch({ supportsVideo: !props.model.supportsVideo })}>
+						<ffbox-checkbox prop:checked={!!props.model.supportsVideo} />
+						<span>该模型支持接收动态图画</span>
 					</label>
-				</Field>
-
-				<Show when={props.model.supportsVideo}>
-					<Field label="视频编码" hint="转码产物既用于前端预览，也用于抽取发给模型的帧；H.266 是彩蛋，不会真的启用" wide>
-						<div class={common.codecRadio}>
+					<Show when={props.model.supportsVideo}>
+						<div class={styles.codecRadio}>
 							<ffbox-radio-list
+								data-direction="row"
 								prop:list={VIDEO_CODEC_OPTIONS.map((option) => ({ value: option.value, caption: option.label }))}
 								prop:value={props.model.videoCodec ?? 'h264'}
 								onchange={(e) => {
@@ -286,31 +284,19 @@ function ModelRow(props: {
 								}}
 							/>
 						</div>
-						<div class={common.mediaOptionList}>
-							<For each={VIDEO_CODEC_OPTIONS}>{(option) => (
-								<div class={common.mediaOptionDesc}>{option.label} · {option.desc}</div>
-							)}</For>
-						</div>
-					</Field>
-				</Show>
-
-				<Field label="支持音频输入">
-					<label class={styles.checkLine}>
-						<ffbox-checkbox prop:checked={!!props.model.supportsAudio} onchange={(e) => patch({ supportsAudio: e.detail === true })} />
-						<span>该模型可以接收音频（原样字节，不压缩）</span>
-					</label>
+						<span>{VIDEO_CODEC_OPTIONS.find((option) => option.value === props.model.videoCodec)?.desc}<br />更改此项不会对画质有影响</span>
+					</Show>
 				</Field>
 
-				<Show when={props.model.supportsAudio}>
-					<Field
-						label="音频接口"
-						hint={props.provider.apiFormat === 'anthropic'
-							? 'Anthropic Messages 官方不支持音频输入，这里固定发对称的 audio base64 block（非官方规格，取决于网关）'
-							: '各家音频内容块写法不一致，只能按上游选；选错会由上游直接报错'}
-						wide
-					>
-						<div class={common.codecRadio}>
+				<Field label="声音能力">
+					<label class={styles.checkLine} onclick={() => patch({ supportsAudio: !props.model.supportsAudio })}>
+						<ffbox-checkbox prop:checked={!!props.model.supportsAudio} />
+						<span>该模型支持接收声音</span>
+					</label>
+					<Show when={props.model.supportsAudio}>
+						<div class={styles.codecRadio}>
 							<ffbox-radio-list
+								data-direction="row"
 								prop:list={AUDIO_API_OPTIONS.map((option) => ({ value: option.value, caption: option.label }))}
 								prop:value={props.model.audioApi ?? 'input_audio'}
 								onchange={(e) => {
@@ -319,13 +305,13 @@ function ModelRow(props: {
 								}}
 							/>
 						</div>
-						<div class={common.mediaOptionList}>
-							<For each={AUDIO_API_OPTIONS}>{(option) => (
-								<div class={common.mediaOptionDesc}>{option.label} · {option.desc}</div>
-							)}</For>
-						</div>
-					</Field>
-				</Show>
+						<span>
+							{AUDIO_API_OPTIONS.find((option) => option.value === props.model.audioApi)?.desc}
+							<br />
+							{props.provider.apiFormat === 'anthropic' ? 'Anthropic Messages 官方不支持音频输入，这里固定发对称的 audio base64 block（非官方规格，取决于网关）' : '各家音频内容块写法不一致，只能按上游选；选错会由上游直接报错'}
+						</span>
+					</Show>
+				</Field>
 
 				<Field label="思考模式" hint="填模型 API 文档里的强度参数路径（嵌套用点号）；可选值回车添加，点 × 删除" wide>
 					<div class={styles.thinkLine}>
@@ -370,7 +356,7 @@ function ModelRow(props: {
 
 				<Field label="自定义参数（JSON，合并到该模型的每次请求）" wide>
 					<textarea
-						class={`${common.jsonTextarea}${jsonError() ? ` ${common.error}` : ''}`}
+						class={`${styles.textarea}${jsonError() ? ` ${styles.textareaError}` : ''}`}
 						value={jsonText()}
 						oninput={(e) => onJsonInput(e.currentTarget.value)}
 						placeholder='{"temperature": 0.7}'
@@ -387,12 +373,10 @@ function ModelRow(props: {
 
 /**
  * 提供商的行内编辑面板（不跳页）：基本信息 + 模型目录 + 提供商级自定义参数。
- * 右上角那枚「✓ 已生效」是保存按钮的替代品 —— 它只是提示，不承担任何写盘职责。
+ * 保存反馈统一走设置 Tab 栏右侧的全局提示，这里不再自带「✓ 已生效」。
  */
 function ProviderEditor(props: {
 	provider: ModelProvider;
-	live: () => boolean;
-	onSaved: () => void;
 	onCollapse: () => void;
 }) {
 	const [jsonText, setJsonText] = createSignal(JSON.stringify(props.provider.customParams ?? {}, null, 2));
@@ -407,7 +391,6 @@ function ProviderEditor(props: {
 
 	const patch = (p: Partial<ModelProvider>) => {
 		actions.updateProvider(props.provider.id, p);
-		props.onSaved();
 	};
 
 	const onJsonInput = (text: string) => {
@@ -433,16 +416,8 @@ function ProviderEditor(props: {
 	return (
 		<div class={styles.editor}>
 			<div class={styles.editorHead}>
-				<div>
-					<div class={styles.overline}>Edit Provider · 编辑中</div>
-					<div class={styles.editorTitle}>编辑提供商「{props.provider.name || '未命名'}」</div>
-				</div>
-				<div class={styles.right}>
-					<span class={styles.live} classList={{ [styles.show]: props.live() }}>
-						✓ 已生效 <span class={styles.note}>· 修改即时写入，无需保存</span>
-					</span>
-					<ffbox-button size="small" onclick={props.onCollapse}>收起 ▴</ffbox-button>
-				</div>
+				<div class={styles.editorTitle}>编辑提供商「{props.provider.name || '未命名'}」</div>
+				<ffbox-button size="small" onclick={props.onCollapse}>收起 ▴</ffbox-button>
 			</div>
 
 			<div class={styles.egrid}>
@@ -471,10 +446,9 @@ function ProviderEditor(props: {
 							placeholder="https://api.openai.com/v1"
 							oninput={(e) => patch({ baseUrl: e.currentTarget.value })}
 						/>
-						<label class={styles.checkLine} title="勾选后按原样请求这个地址，不拼接 /v1/chat/completions 等后缀">
+						<label class={styles.checkLine} title="勾选后按原样请求这个地址，不拼接 /v1/chat/completions 等后缀" onclick={() => patch({ fullUrl: !props.provider.fullUrl })}>
 							<ffbox-checkbox
 								prop:checked={!!props.provider.fullUrl}
-								onchange={(e) => patch({ fullUrl: e.detail === true })}
 							/>
 							<span>完整 URL</span>
 						</label>
@@ -496,10 +470,7 @@ function ProviderEditor(props: {
 				<span class={styles.line} />
 				<ffbox-button
 					size="small"
-					onclick={() => {
-						actions.addProviderModel(props.provider.id);
-						props.onSaved();
-					}}
+					onclick={() => actions.addProviderModel(props.provider.id)}
 				>
 					＋ 添加模型
 				</ffbox-button>
@@ -512,11 +483,7 @@ function ProviderEditor(props: {
 							provider={props.provider}
 							model={m}
 							index={i}
-							onSaved={props.onSaved}
-							onRemove={() => {
-								actions.removeProviderModel(props.provider.id, i());
-								props.onSaved();
-							}}
+							onRemove={() => actions.removeProviderModel(props.provider.id, i())}
 						/>
 					)}
 				</For>
@@ -530,7 +497,7 @@ function ProviderEditor(props: {
 				<span class={styles.line} />
 			</div>
 			<textarea
-				class={`${common.jsonTextarea}${jsonError() ? ` ${common.error}` : ''}`}
+				class={`${styles.textarea}${jsonError() ? ` ${styles.textareaError}` : ''}`}
 				value={jsonText()}
 				oninput={(e) => onJsonInput(e.currentTarget.value)}
 				placeholder='{"temperature": 0.7}'
@@ -546,16 +513,6 @@ function ProviderEditor(props: {
 
 export function ModelsTab() {
 	const [openId, setOpenId] = createSignal<string | null>(null);
-	const [live, setLive] = createSignal(false);
-	let liveTimer: ReturnType<typeof setTimeout> | undefined;
-	onCleanup(() => clearTimeout(liveTimer));
-
-	/** 「✓ 已生效」闪一下：每次写入都调它，代替保存按钮（它只负责提示，不负责写盘） */
-	const touch = () => {
-		setLive(true);
-		clearTimeout(liveTimer);
-		liveTimer = setTimeout(() => setLive(false), 1800);
-	};
 
 	const modelCount = () => state.providers.reduce((n, p) => n + p.models.length, 0);
 
@@ -589,88 +546,58 @@ export function ModelsTab() {
 	};
 
 	return (
-		<div>
-			<div class={styles.modelsHead}>
-				<div>
-					<div class={styles.overline}>Model Providers</div>
-					<div class={styles.modelsTitle}>
-						已配置的模型提供商
-						<span class={styles.countPill}>{state.providers.length} 个提供商 · {modelCount()} 个模型</span>
-					</div>
-					<div class={styles.modelsDesc}>推理请求按「提供商 → 模型」两级配置发出；任意修改即刻写入配置，无需保存。</div>
-				</div>
-				<ffbox-button type="primary" onclick={startAdd}>＋ 添加提供商</ffbox-button>
-			</div>
+		<div class={common.page}>
+			<PageHeader
+				title="模型提供商"
+				badge={`${state.providers.length} 个提供商 · ${modelCount()} 个模型`}
+				actions={<ffbox-button type="primary" onclick={startAdd}>＋ 添加提供商</ffbox-button>}
+				tip="推理请求按「提供商 → 模型」两级配置发出；改动经防抖写入 settings.json，无需保存。「测试连通性」每个模型单独发一次最小请求。"
+			/>
 
-			<div class={styles.tableWrap}>
-				<table class={styles.ptable}>
+			<div class={common.tableWrap}>
+				<table class={common.table}>
 					<thead>
 						<tr>
-							<th class={styles.colP}>提供商</th>
-							<th class={styles.colF}>API 格式</th>
-							<th class={styles.colU}>请求地址</th>
-							<th class={styles.colM}>模型</th>
-							<th class={styles.colA}>操作</th>
+							<th style={{ width: '21%' }}>提供商</th>
+							<th style={{ width: '120px' }}>API 格式</th>
+							<th style={{ width: '27%' }}>请求地址</th>
+							<th style={{ width: '25%' }}>模型</th>
+							<th style={{ width: '120px', 'text-align': 'right' }}>操作</th>
 						</tr>
 					</thead>
 					<tbody>
 						<For each={state.providers}>
 							{(p) => (
 								<>
-									<tr class={styles.rowMain} classList={{ [styles.open]: openId() === p.id }}>
+									<tr classList={{ [common.tableOpen]: openId() === p.id }}>
 										<td>
-											<div class={styles.pName}>
-												<span class={styles.pDot} />
-												{p.name || '(未命名)'}
-											</div>
-											<div class={styles.pMeta}>{p.models.length} 个模型</div>
+											<div class={common.tableStrong}>{p.name || '(未命名)'}</div>
+											<div class={common.tableSub}>{p.models.length} 个模型</div>
 										</td>
+										<td><span class={common.badge}>{formatShort(p.apiFormat)}</span></td>
+										<td><span class={`${common.tableUrl} ${common.mono}`} title={p.baseUrl}>{p.baseUrl}</span></td>
+										<td><ModelChips models={p.models} /></td>
 										<td>
-											<span class={styles.badge} data-format={p.apiFormat}>{formatShort(p.apiFormat)}</span>
-										</td>
-										<td>
-											<span class={`${styles.pUrl} ${common.mono}`} title={p.baseUrl}>{p.baseUrl}</span>
-										</td>
-										<td>
-											<ModelChips models={p.models} />
-										</td>
-										<td>
-											<div class={styles.rowActions}>
-												<ffbox-button size="small" onclick={() => setOpenId(openId() === p.id ? null : p.id)}>
+											<div class={common.tableActions}>
+												<ffbox-button size="small" type="noBg" onclick={() => setOpenId(openId() === p.id ? null : p.id)}>
 													{openId() === p.id ? '收起' : '编辑'}
 												</ffbox-button>
-												<ffbox-button size="small" onclick={() => handleCopy(p)}>复制</ffbox-button>
-												<ffbox-button size="small" type="danger" onclick={() => void handleDelete(p)}>删除</ffbox-button>
+												<ffbox-button size="small" type="noBg" onclick={() => handleCopy(p)}>复制</ffbox-button>
+												<ffbox-button size="small" type="danger" onclick={() => void handleDelete(p)}>🗑️</ffbox-button>
 											</div>
 										</td>
 									</tr>
-									<Show when={openId() === p.id}>
-										<tr class={styles.rowEdit}>
-											<td colspan={5}>
-												<ProviderEditor
-													provider={p}
-													live={live}
-													onSaved={touch}
-													onCollapse={() => setOpenId(null)}
-												/>
-											</td>
-										</tr>
-									</Show>
+								<ExpandRow when={openId() === p.id}>
+									{() => <ProviderEditor provider={p} onCollapse={() => setOpenId(null)} />}
+								</ExpandRow>
 								</>
 							)}
 						</For>
 					</tbody>
 				</table>
 				<Show when={state.providers.length === 0}>
-					<div class={styles.modelsEmpty} style={{ padding: '24px', 'text-align': 'center' }}>
-						还没有配置任何模型提供商。点右上角「＋ 添加提供商」开始。
-					</div>
+					<div class={common.tableEmpty}>还没有配置任何模型提供商。点右上角「＋ 添加提供商」开始。</div>
 				</Show>
-			</div>
-
-			<div class={styles.modelsFoot}>
-				<span class={styles.spark}>◆</span>
-				更改即时生效 · 配置写入 <code class={common.mono}>~/.mindthegap-harness/settings.json</code> · 「测试连通性」每个模型单独发一次最小请求
 			</div>
 		</div>
 	);

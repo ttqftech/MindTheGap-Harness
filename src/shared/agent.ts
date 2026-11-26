@@ -295,16 +295,16 @@ export const IMAGE_QUALITY_OPTIONS: { value: ImageQuality; label: string; desc: 
 ];
 
 export const VIDEO_QUALITY_OPTIONS: { value: VideoQuality; label: string; desc: string }[] = [
-	{ value: 'low', label: '低清', desc: '四分之一宽高 · 长边 ≤ 480 · 1fps' },
-	{ value: 'normal', label: '普通', desc: '二分之一宽高 · 长边 ≤ 960 · 1fps' },
-	{ value: 'high', label: '高清', desc: '长边 ≤ 1920 · 1fps' },
+	{ value: 'low', label: '低清', desc: '四分之一宽高 · 长边 ≤ 480 · 1fps · 预估 200 token/s' },
+	{ value: 'normal', label: '普通', desc: '二分之一宽高 · 长边 ≤ 960 · 1fps · 预估 600 token/s' },
+	{ value: 'high', label: '高清', desc: '长边 ≤ 1920 · 1fps · 预估 2000 token/s' },
 ];
 
 export const VIDEO_CODEC_OPTIONS: { value: VideoCodec; label: string; desc: string }[] = [
-	{ value: 'h264', label: 'H.264 / AVC', desc: 'preset medium · crf 24' },
-	{ value: 'h265', label: 'H.265 / HEVC', desc: 'preset faster · crf 24' },
-	{ value: 'av1', label: 'AV1', desc: 'libsvtav1 preset 10 · crf 36' },
-	{ value: 'h266', label: 'H.266 / VVC', desc: '（选了会弹窗，不会真的启用）' },
+	{ value: 'h264', label: 'H.264 / AVC', desc: '编码速度最快，流量消耗最大，兼容性最好' },	// preset medium · crf 24
+	{ value: 'h265', label: 'H.265 / HEVC', desc: '编码速度中等，压缩效率较好，需注意兼容性' },	// preset faster · crf 24
+	{ value: 'av1', label: 'AV1', desc: '编码速度中等，压缩效率更好，需注意兼容性' },	// libsvtav1 preset 10 · crf 36
+	{ value: 'h266', label: 'H.266 / VVC', desc: '你真的要选这个？' },
 ];
 
 /**

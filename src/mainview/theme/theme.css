@@ -4,17 +4,14 @@
    令牌来源：Ardot 设计稿「MindTheGap-Harness 重设计」（file 726312878203831）。
 
    分层：
-     0. :root                 与主题无关的令牌（字型 / 字号 / 圆角 / 动效 / 密度兜底）
-     1. .themeDark            深色颜色令牌
-     2. .themeLight           浅色颜色令牌
-     3. .density*             界面密度令牌（紧凑 / 标准 / 宽松）
-     4. .accent*              强调色令牌
+     0. :root                 与主题无关的令牌（字型 / 字号 / 圆角 / 动效 / 尺寸）
+     1. .themeDark            深色颜色令牌（含固定的琥珀色强调令牌）
+     2. .themeLight           浅色颜色令牌（同上）
      5. 旧 HWB 变量            以 hwb(var(--bgXX) / a) 消费，必须保持三元组格式
      6. 兼容别名               旧变量名 → 新语义令牌，供未迁移组件过渡
      7. FFBox-UI 变量          保持原值，勿动
 
-   切换方式：在 <html> 上加类名 —— themeLight / themeDark + densityXxx + accentXxx。
-   多个类同时存在时靠选择器特异性与源码顺序取胜，故层序不可随意调整。
+   切换方式：在 <html> 上加 themeLight / themeDark。强调色固定琥珀，随深浅色一起定义。
    ========================================================================== */
 
 /* ---------- 内嵌字体 ----------
@@ -84,14 +81,14 @@
 	--titlebar-h: 44px;
 	--win-btn-w: 46px;
 
-	/* 密度 */
+	/* 间距 / 尺寸 */
 	--row-h: 32px;	/* 侧边栏项目高度 */
 	--section-pad-lr: 16px;
 	--section-pad-tb: 12px;
 	--block-gap: 16px;
 	--stream-pad-y: 18px;
 
-	/* 焦点圈：颜色跟着强调色走，由 .accent* 覆盖 --ring-color */
+	/* 焦点圈 */
 	--ring-color: hwb(35.9 23.5% 9% / 0.40);
 	--ring: 0 0 0 2px var(--ring-color);
 }
@@ -168,7 +165,7 @@
 	--skeleton: hwb(221.5 8.2% 86.7%);
 	--skeleton-weak: hwb(217.5 7.1% 89.8%);
 
-	/* 分段控件（设置页的主题 / 密度 / 强调色切换） */
+	/* 分段控件 */
 	--segmented-track: hwb(217.5 7.8% 89%);
 	--segmented-active: hwb(214.3 16.5% 78%);
 }
@@ -257,82 +254,7 @@ html:not(.themeLight):not(.themeDark) {
 	--text-primary: hwb(60 90.6% 8.6%);
 }
 
-/* ---------- 3. 界面密度 ---------- */
-
-.densityCompact {
-}
-
-.densityStandard {
-}
-
-.densityComfortable {
-}
-
-/* ---------- 4. 强调色 ----------
-   两个类同时挂在 <html> 上，故用复合选择器保证在浅色下也能覆盖。 */
-
-.accentAmber {
-	--accent: hwb(35 20% 10%);
-	--accent-hover: hwb(35 33.3% 5.9%);
-	--accent-ink: hwb(200 8.6% 90.2%);
-	--accent-soft: hwb(35 7.5% 83.5%);
-	--accent-soft-border: hwb(39 12.5% 63.9%);
-	--ring-color: hwb(35 25% 8% / 0.40);
-}
-.accentAmber.themeLight {
-	--accent: hwb(35 25% 5%);
-	--accent-hover: hwb(37.6 12.2% 15.3%);
-	--accent-soft: hwb(37.8 88.6% 0.8%);
-	--accent-soft-border: hwb(38.6 65.1% 6.3%);
-	--ring-color: hwb(35 25% 8% / 0.45);
-}
-
-.accentBlue {
-	--accent: hwb(219.7 35.7% 6.3%);
-	--accent-hover: hwb(221.1 43.9% 5.1%);
-	--accent-ink: hwb(220.9 5.5% 85.9%);
-	--accent-soft: hwb(219.1 7.5% 83.5%);
-	--accent-soft-border: hwb(217.8 16.5% 62.4%);
-	--ring-color: hwb(219.7 35.7% 6.3% / 0.40);
-}
-.accentBlue.themeLight {
-	--accent-hover: hwb(219.4 26.3% 12.2%);
-	--accent-soft: hwb(218.8 92.9% 0.4%);
-	--accent-soft-border: hwb(219.2 77.6% 2%);
-	--ring-color: hwb(219.7 35.7% 6.3% / 0.45);
-}
-
-.accentTeal {
-	--accent: hwb(172.9 24.7% 28.6%);
-	--accent-hover: hwb(172.5 33.3% 22.7%);
-	--accent-ink: hwb(172.5 3.1% 87.5%);
-	--accent-soft: hwb(172.9 6.3% 87.1%);
-	--accent-soft-border: hwb(170.5 14.1% 68.6%);
-	--ring-color: hwb(172.9 24.7% 28.6% / 0.40);
-}
-.accentTeal.themeLight {
-	--accent-hover: hwb(172.8 19.2% 38%);
-	--accent-soft: hwb(170.8 91.8% 3.1%);
-	--accent-soft-border: hwb(170.5 74.9% 10.2%);
-	--ring-color: hwb(172.8 19.2% 38% / 0.45);
-}
-
-.accentViolet {
-	--accent: hwb(257.6 48.2% 9%);
-	--accent-hover: hwb(257.9 56.5% 6.7%);
-	--accent-ink: hwb(252.5 7.1% 83.5%);
-	--accent-soft: hwb(256.7 8.6% 84.3%);
-	--accent-soft-border: hwb(256.9 20.8% 63.9%);
-	--ring-color: hwb(257.6 48.2% 9% / 0.40);
-}
-.accentViolet.themeLight {
-	--accent-hover: hwb(256.9 38.4% 12.9%);
-	--accent-soft: hwb(257.1 93.7% 0.8%);
-	--accent-soft-border: hwb(256.7 80% 3.1%);
-	--ring-color: hwb(256.9 38.4% 12.9% / 0.45);
-}
-
-/* ---------- 5. 旧 HWB 变量 ----------
+/* ---------- 3. 旧 HWB 变量 ----------
    以 hwb(var(--bgXX) / a) 的形式被大量消费，必须保持 HWB 三元组格式，
    值取自设计稿同位置的色值（见注释），随主题切换。 */
 
@@ -370,7 +292,7 @@ html:not(.themeLight):not(.themeDark) {
 	--highlight: 0 100% 0%;
 }
 
-/* ---------- 6. 兼容别名 ----------
+/* ---------- 4. 兼容别名 ----------
    旧变量名 → 新语义令牌。纯 var 引用，跟随所在元素解析，故可定义在 :root。
    ⚠️ 只允许「别名 → 新令牌」的单向引用，别在这里重新定义新令牌本身（会成环）。
    ⚠️ --border / --primary / --accent 等已在新令牌段定义过，不可再出现在此。 */
@@ -404,7 +326,7 @@ html:not(.themeLight):not(.themeDark) {
 	--warning: var(--warn-text);
 }
 
-/* ---------- 7. FFBox-UI 组件所需 ----------
+/* ---------- 5. FFBox-UI 组件所需 ----------
    取值来自 vendor/ffbox-ui/dist/themes/*.css。组件在 shadow DOM 中通过继承拿到
    这些变量，必须定义在主题类上（组件库自带 themes/*.css 会连带覆盖 :root，
    且同时引入 light/dark 两份会互相打架，因此这里只补齐缺失的变量）。

@@ -16,11 +16,11 @@ import * as agentBridge from '@mainview/bridges/agentBridge';
 import type { AgentCtx, ChatConfig, ConversationMeta, ConversationRunStatus, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, VideoQuality } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
-import type { Density, Accent } from '@mainview/theme/theme';
 import { createEmptyOverlay, type OverlayCtx } from '@mainview/logic/projection';
 import { sameParamValue } from '@shared/modeParams';
 import { setExitThemeId } from '@mainview/App/ExitOverlay';
 import type { ExitThemeId } from '@mainview/App/ExitOverlay/types';
+import { flashLocalSaved, flashServiceWriting, flashServiceSaved, flashServiceFailed } from '@mainview/logic/settingsSaveFeedback';
 
 // 转发共享类型（UI 侧统一从 store 引入，避免到处写相对路径）
 export type { ModelProvider, ModelProviderModel, ModeSummary, AgentStreamEvent } from '@shared/agent';
@@ -96,8 +96,6 @@ export type UIState = {
 	leftSidebarCollapsed: boolean;
 	rightSidebarWidth: number;
 	rightSidebarCollapsed: boolean;
-	density: Density;
-	accent: Accent;
 	exitTheme: ExitThemeId;
 	conversationSort: ConversationSort;
 	settingsProgress: number;	// 设置面板的打开进度：0 = 完全收起，1 = 完全展开，中间 = 拖拽中的实时位置。拖拽时逐帧写入（`setSettingsProgress`），松手 / 点击后由 store 用 rAF 缓动到 0 或 1。
@@ -152,8 +150,6 @@ const initialUI: UIState = {
 	leftSidebarCollapsed: false,
 	rightSidebarWidth: 280,
 	rightSidebarCollapsed: false,
-	density: 'standard',
-	accent: 'amber',
 	exitTheme: 'tunnel',
 	conversationSort: 'updated',
 	settingsProgress: 0,
@@ -341,8 +337,6 @@ function saveLocalSettings() {
 		leftSidebarCollapsed: state.ui.leftSidebarCollapsed,
 		rightSidebarWidth: state.ui.rightSidebarWidth,
 		rightSidebarCollapsed: state.ui.rightSidebarCollapsed,
-		density: state.ui.density,
-		accent: state.ui.accent,
 		exitTheme: state.ui.exitTheme,
 		conversationSort: state.ui.conversationSort,
 		viewMode: state.ui.viewMode,
@@ -383,6 +377,7 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSavedPatch: SettingsPatch | null = null;
 
 function scheduleSaveBackend() {
+	flashServiceWriting();
 	if (saveTimer) clearTimeout(saveTimer);
 	saveTimer = setTimeout(() => {
 		void saveBackendSettings();
@@ -409,9 +404,15 @@ async function saveBackendSettings() {
 			patch[key] = next[key];
 		}
 	}
-	if (Object.keys(patch).length === 0) return;
+	if (Object.keys(patch).length === 0) {
+		// 没有脏字段 = 本来就已经同步，别把「正在写入服务…」留在那里
+		flashServiceSaved();
+		return;
+	}
 	const ok = await agentBridge.patchSettings(patch as SettingsPatch);
 	if (ok) lastSavedPatch = next;	// 失败保留旧基线，下次继续重试这几个字段
+	if (ok) flashServiceSaved();
+	else flashServiceFailed();
 }
 
 /** 改当前会话的聊天配置：已有会话 PUT 回 ctx.json，空白态同时更新「新会话默认模板」 */
@@ -596,18 +597,7 @@ export const actions = {
 	setThemeMode(mode: 'light' | 'dark' | 'system') {
 		setState('themeMode', mode);
 		saveLocalSettings();
-	},
-
-	/** 界面密度（紧凑 / 标准 / 宽松）—— 生效靠 App.tsx 的 createEffect 落到 <html> 类名 */
-	setDensity(density: Density) {
-		setState('ui', 'density', density);
-		saveLocalSettings();
-	},
-
-	/** 强调色 —— 同上 */
-	setAccent(accent: Accent) {
-		setState('ui', 'accent', accent);
-		saveLocalSettings();
+		flashLocalSaved();
 	},
 
 	/** 退场动画主题 */
@@ -615,6 +605,7 @@ export const actions = {
 		setState('ui', 'exitTheme', exitTheme);
 		setExitThemeId(exitTheme);
 		saveLocalSettings();
+		flashLocalSaved();
 	},
 
 	/** 任务列表排序方式（侧边栏「列表选项」菜单） */
@@ -979,10 +970,13 @@ export const actions = {
 	 * 立刻落盘，不走 500ms 防抖——用户点完保存可能马上关面板；失败时由调用方弹窗提示。
 	 */
 	async saveBasePrompt(text: string) {
+		flashServiceWriting();
 		setState('basePrompt', text);
 		const ok = await agentBridge.setBasePrompt(text);
 		// 立刻同步写盘基线，免得下次防抖 PATCH 因为「basePrompt 看着变了」又重发一次
 		if (ok && lastSavedPatch) lastSavedPatch = { ...lastSavedPatch, basePrompt: text };
+		if (ok) flashServiceSaved();
+		else flashServiceFailed();
 		return ok;
 	},
 	/** 重新加载插件并刷新模式列表 */
@@ -1074,8 +1068,9 @@ export const actions = {
 	},
 	/** 保存后立即触发一次后端重连（新增服务器时用，否则要等 debounce 500ms） */
 	async flushMcpServers() {
-		await agentBridge.setMcpServers(state.mcpServers);
+		const ok = await agentBridge.setMcpServers(state.mcpServers);
 		await actions.refreshMcpStatus();
+		return ok;
 	},
 	/** 重置为默认：后端整份写回内置示例配置，前端跟着换成后端返回的列表 */
 	async resetMcpServers() {
@@ -1103,6 +1098,7 @@ export const actions = {
 	setUsage<K extends keyof UsageStats>(key: K, value: UsageStats[K]) {
 		setState('usage', key, value as any);
 		saveLocalSettings();
+		flashLocalSaved();
 	},
 };
 

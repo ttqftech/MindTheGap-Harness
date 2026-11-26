@@ -1,83 +1,73 @@
-/* MCP Tab — 服务器列表、连接状态与工具清单 */
-.providerList {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	.item {
+/* ==========================================================================
+   MCP Tab — 只保留表格内嵌编辑器自己的一块：
+   编辑面板外壳（与「模型」页行内展开同一套尺寸）+ 连接测试的工具清单与结果文字。
+   列表表格、区块骨架、状态颜色全部走 SettingsCommon.module.css。
+   ========================================================================== */
+
+.inlineEditor {
+	margin: 4px 10px 12px;
+	padding: 16px 18px 14px;
+	background-color: var(--bg-app);
+	border: 1px solid var(--border);
+	border-radius: var(--r-xl);
+	box-shadow: inset 3px 0 0 var(--accent), var(--shadow-sm);
+	/* 输入框 / 文本域与服务页控件同宽（300px）：右对齐，不再随标签长度参差 */
+	ffbox-normal-input, ffbox-dropdown-input, textarea {
+		width: 300px;
+		flex: 0 0 300px;
+	}
+	.inlineEditorHead {
 		display: flex;
 		align-items: center;
+		justify-content: space-between;
 		gap: 12px;
-		padding: 12px 14px;
-		background-color: hwb(var(--bg95) / 1);
-		border-radius: 10px;
-		border: 1px solid var(--borderLight);
-		.title {
-			flex: 1;
-			font-size: 14px;
-			font-weight: 500;
+		margin-bottom: 14px;
+		.inlineEditorTitle {
+			font-size: var(--fs-m);
+			font-weight: 600;
+			color: var(--text-primary);
 		}
-		.actions {
-			display: flex;
-			gap: 6px;
-		}
-		/* 连接状态小圆点。绿/灰两色在深浅主题下都够清晰，只有错误色跟随主题 */
-		.statusDot {
-			width: 8px;
-			height: 8px;
-			border-radius: 50%;
-			flex-shrink: 0;
-			&.connected {
-				background-color: #22c55e;
-			}
-			&.disabled {
-				background-color: var(--fontColorMuted);
-			}
-			&.error {
-				background-color: var(--error);
-			}
-		}
-		.itemDesc {
-			font-size: 12px;
-			color: var(--fontColorMuted);
-			margin-top: 2px;
-			word-break: break-all;
+		.inlineEditorNote {
+			font-size: var(--fs-xxs);
+			color: var(--text-tertiary);
+			white-space: nowrap;
 		}
 	}
 }
-/* 服务器列表和编辑器的测试结果里都会用到工具清单，所以 .toolList 平铺，
-   只把一定在它底下的 .tool 收进去。 */
+
 .toolList {
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
 	margin-top: 8px;
+	padding: 8px 14px 12px;
 	.tool {
 		padding: 8px 12px;
-		background-color: hwb(var(--bg90) / 1);
-		border-radius: 8px;
-		border: 1px solid var(--borderLight);
+		background-color: var(--bg-sub1);
+		border-radius: var(--r-md);
+		border: 1px solid var(--border);
 		.name {
-			font-family: "Cascadia Code", "Fira Code", "Monaco", "Menlo", monospace;
-			font-size: 12px;
+			font-family: var(--font-mono);
+			font-size: var(--fs-xs);
 			font-weight: 600;
-			color: var(--primary);
+			color: var(--info);
 		}
 		.desc {
-			font-size: 12px;
-			color: var(--fontColorMuted);
+			font-size: var(--fs-xxs);
+			color: var(--text-tertiary);
 			margin-top: 2px;
 		}
 	}
 }
-/* 这两条既出现在 .item 里、也出现在编辑器的测试结果里，只能平铺 */
 .mcpError {
-	font-size: 12px;
-	color: var(--error);
-	margin-top: 6px;
+	padding: 10px 14px;
+	font-size: var(--fs-xs);
+	color: var(--danger);
 	word-break: break-all;
 }
 .mcpHint {
-	font-size: 12px;
-	color: var(--fontColorMuted);
-	margin-top: 6px;
+	padding: 10px 14px;
+	font-size: var(--fs-xs);
+	color: var(--success);
+	word-break: break-all;
 }

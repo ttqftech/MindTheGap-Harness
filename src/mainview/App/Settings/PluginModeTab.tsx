@@ -1,240 +1,198 @@
-/* ---------- 插件 / 模式 Tab — 服务端组 ----------
-   这是模式配置的**唯一入口**（需求 11）：
-   - 插件列表（内置 / 用户、被覆盖标记、重新加载）
-   - 选中模式的 **mode.json 源码编辑器**（直接改插件目录里的那个文件，合法才允许保存）
-   - 只读展示该模式的 Agent（名字 / 工具白名单 / 可委托目标 / 反思轮数）
-   - 只读展示当前会话的 LLM 请求日志（§8.7）
+/* ==========================================================================
+   插件 / 模式 Tab — 服务端组。
 
-   ⚠️ 「当前聊天用哪个模式」是本机偏好，已经搬到「外观」Tab；这里只管插件目录里的配置。
-   -------------------------------------------------------------------------- */
+   两层结构：外层表格一行 = 一个插件（打开文件夹 / 删除 / 展开收起都只出现一次），
+   展开后是统计卡 + 模式卡片网格组成的小 dashboard（纯只读，没有任何编辑入口）。
+   「重新加载」是全局动作，只放页头，不在每行重复。
+   模式配置就是插件目录里的 mode.json；删除是把插件目录移到 plugins-trash/，可恢复。
+   ========================================================================== */
 
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
-import common from './SettingsCommon.module.css';
+import { createSignal, For, onMount, Show } from 'solid-js';
 import { state, actions } from '@mainview/stores';
-import type { AgentDefinition, LlmRequestRecord } from '@shared/agent';
-import { alertMsgbox } from '@mainview/bridges/ffboxBridge';
-import { getMode, getRequests, clearRequests, saveModeJson } from '@mainview/bridges/agentBridge';
+import type { PluginManifest } from '@shared/agent';
+import { confirmMsgbox, alertMsgbox } from '@mainview/bridges/ffboxBridge';
+import { deletePlugin, getPlugins } from '@mainview/bridges/agentBridge';
 import { shell } from '@mainview/bridges/localBridge';
-import { toMenuItems } from './SettingsCommon';
+import { flashServiceWriting, flashServiceSaved, flashServiceFailed } from '@mainview/logic/settingsSaveFeedback';
+import { PageHeader, InfoIcon, TableAction, StatusText, ExpandRow } from './SettingsCommon';
+import common from './SettingsCommon.module.css';
+import styles from './PluginModeTab.module.css';
 
-/** 模式配置 = 该模式的 mode.json 源码，直接编辑并写回插件目录 */
-function ModeJsonEditor(props: { modeId: string }) {
-	const [jsonText, setJsonText] = createSignal('');
-	const [savedText, setSavedText] = createSignal('');
-	const [jsonPath, setJsonPath] = createSignal('');
-	const [error, setError] = createSignal('');
-	const [saving, setSaving] = createSignal(false);
-
-	const load = async () => {
-		setError('');
-		const detail = await getMode(props.modeId) as {
-			modeJson?: string;
-			modeJsonPath?: string;
-		} | null;
-		const text = detail?.modeJson ?? '';
-		setJsonText(text);
-		setSavedText(text);
-		setJsonPath(detail?.modeJsonPath ?? '');
-	};
-
-	createEffect(() => {
-		props.modeId;
-		void load();
-	});
-
-	/** 本地校验：只在「JSON 能解析成对象」时才允许点保存（后端还会再做一遍语义校验） */
-	const validate = (text: string): string => {
-		if (!text.trim()) return '内容为空';
-		try {
-			const parsed = JSON.parse(text);
-			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '顶层必须是一个 JSON 对象';
-		} catch (e) {
-			return `JSON 解析失败：${(e as Error).message}`;
-		}
-		return '';
-	};
-
-	const dirty = () => jsonText() !== savedText();
-
-	const handleSave = async () => {
-		const localError = validate(jsonText());
-		if (localError) {
-			setError(localError);
-			return;
-		}
-		setSaving(true);
-		const result = await saveModeJson(props.modeId, jsonText());
-		setSaving(false);
-		if (!result.ok) {
-			const message = result.error ?? '保存失败';
-			setError(message);
-			void alertMsgbox('保存失败', `${message}\n\n（文件未被修改）`);
-			return;
-		}
-		setError('');
-		setSavedText(jsonText());
-		await actions.refreshModes();
-		void alertMsgbox('已保存', `mode.json 已写入：\n${jsonPath()}`, '好的');
-	};
-
-	return (
-		<div class={common.settingGroup}>
-			<div class={common['settingGroup-label']}>
-				mode.json（直接编辑插件文件）
-				<span style={{ 'margin-left': '10px' }}>
-					<ffbox-button type="primary" prop:disabled={!!validate(jsonText()) || !dirty() || saving()} onclick={() => void handleSave()}>
-						{saving() ? '保存中…' : '保存'}
-					</ffbox-button>
-					<ffbox-button style={{ 'margin-left': '6px' }} onclick={() => void load()}>放弃修改</ffbox-button>
-				</span>
-			</div>
-			<div class={common['settingGroup-desc']}>
-				该模式的全部配置就是这一个文件（<code>{jsonPath() || '…'}</code>），保存即写回插件目录并重新加载插件。
-				<br />
-				字段：<code>rootAgent</code>（根 Agent）· <code>maxDepth</code>（最大委托深度）·
-				<code>todoList</code>（待办清单开关 / 是否可写）· <code>mcp</code>（<code>none</code> /{' '}
-				<code>all</code> / 服务器 id 数组）·
-				<code>limits.totalRounds</code> / <code>limits.agentInstanceRounds</code> /{' '}
-				<code>limits.warnAtRemaining</code>（循环预算，缺省 1000 / 200 / 0；根实例与子 Agent 同一个上限）· <code>ui</code>（图标 / 配色）。
-				<br />
-				反思提示词不在这个文件里：读 <code>&lt;模式&gt;/reflection.md</code> →{' '}
-				<code>&lt;Agent&gt;/reflection.md</code>（Agent 级存在即整份替换，都没有时用代码内置默认）。
-				<Show when={jsonPath()}>
-					<span style={{ 'margin-left': '8px' }}>
-						<ffbox-button onclick={() => {
-							const p = jsonPath();
-							const sep = p.includes('\\') ? '\\' : '/';
-							const dir = p.substring(0, p.lastIndexOf(sep));
-							if (dir) void shell.openPath(dir);
-						}}>打开文件夹</ffbox-button>
-					</span>
-				</Show>
-			</div>
-			<textarea
-				class={`${common.jsonTextarea}${error() ? ` ${common.error}` : ''}`}
-				style={{ 'font-family': 'ui-monospace, Consolas, monospace' }}
-				value={jsonText()}
-				oninput={(e) => {
-					setJsonText(e.currentTarget.value);
-					setError(validate(e.currentTarget.value));
-				}}
-				rows={16}
-			/>
-			<Show when={error()}>
-				<div style={{ 'font-size': '12px', color: 'var(--error)', 'margin-top': '4px' }}>
-					⚠️ {error()}　（修好之前无法保存）
-				</div>
-			</Show>
-		</div>
-	);
+interface ModeInfo {
+	id: string;
+	name: string;
+	rootAgent: string;
+	agentCount: number;
+	overridden: boolean;	// 内置模式被同名用户插件覆盖
+	winsOverride: boolean;	// 用户模式覆盖掉内置的同名模式
 }
 
-/** 某个模式的 Agent 只读清单 */
-function AgentsReadonly(props: { modeId: string }) {
-	const [agents, setAgents] = createSignal<AgentDefinition[]>([]);
-	const [rootAgent, setRootAgent] = createSignal('');
-
-	createEffect(() => {
-		void (async () => {
-			const detail = await getMode(props.modeId) as { rootAgent?: string; agents?: Record<string, AgentDefinition> } | null;
-			setRootAgent(detail?.rootAgent ?? '');
-			setAgents(Object.values(detail?.agents ?? {}));
-		})();
-	});
-
-	const allowOf = (def: AgentDefinition) => def.ability?.tools?.allow?.join(', ') || '(全部内置工具)';
-
-	return (
-		<div class={common.settingGroup}>
-			<div class={common['settingGroup-label']}>该模式的 Agent（只读）</div>
-			<For each={agents()}>
-				{(def) => (
-					<div style={{ padding: '8px 0', 'border-bottom': '1px solid hwb(var(--fg90) / 0.08)' }}>
-						<div style={{ display: 'flex', gap: '8px', 'align-items': 'baseline' }}>
-							<strong>{def.name}</strong>
-							<span style={{ color: 'var(--fontColorDim)', 'font-size': '0.85em' }}>{def.id}</span>
-							<Show when={def.id === rootAgent()}>
-								<span style={{ color: 'hwb(220 70% 55%)', 'font-size': '0.8em' }}>[根 Agent]</span>
-							</Show>
-						</div>
-						<div style={{ color: 'var(--fontColorDim)', 'font-size': '0.85em', 'margin-top': '4px' }}>
-							工具：{allowOf(def)}
-						</div>
-						<div style={{ color: 'var(--fontColorDim)', 'font-size': '0.85em' }}>
-							可委托：{def.delegatable?.length ? def.delegatable.join(', ') : '—'} ｜ 反思轮数：{def.reflectionCount ?? 0}
-						</div>
-						<div style={{ color: 'var(--fontColorDim)', 'font-size': '0.85em' }}>
-							反思提示词：{def.reflectionPrompt?.trim()
-								? `自带 ${def.reflectionPromptFile ?? 'reflection.md'}（整份替换模式级）`
-								: '跟随模式级 / 内置默认'}
-						</div>
-					</div>
-				)}
-			</For>
-		</div>
-	);
-}
-
-/** 当前会话的 LLM 请求日志（只读） */
-function RequestLogReadonly() {
-	const [records, setRecords] = createSignal<LlmRequestRecord[]>([]);
-	const [loading, setLoading] = createSignal(false);
+export function PluginModeTab() {
+	const [plugins, setPlugins] = createSignal<PluginManifest[]>([]);
+	const [overriddenIds, setOverriddenIds] = createSignal<string[]>([]);
+	const [userDir, setUserDir] = createSignal('');
+	const [openId, setOpenId] = createSignal<string | null>(null);
 
 	const refresh = async () => {
-		const convId = state.activeConversationId;
-		if (!convId) {
-			setRecords([]);
-			return;
-		}
-		setLoading(true);
-		setRecords(await getRequests(convId, { limit: 50 }));
-		setLoading(false);
+		const info = await getPlugins();
+		setPlugins(info.plugins);
+		setOverriddenIds(info.overridden);
+		setUserDir(info.userDir ?? '');
+		await actions.refreshModes();
+	};
+	onMount(() => void refresh());
+
+	/** 某个插件下的模式清单：摘要取自 state.modes，覆盖关系取自 /api/plugins 的 overridden */
+	const modesOf = (plugin: PluginManifest): ModeInfo[] => {
+		const summaries = new Map(state.modes.map((m) => [m.id, m]));
+		const overridden = new Set(overriddenIds());
+		const isUser = plugin.source === 'user';
+		return plugin.modes.map((modeId) => {
+			const summary = summaries.get(modeId);
+			return {
+				id: modeId,
+				name: summary?.name ?? modeId,
+				rootAgent: summary?.rootAgent ?? '—',
+				agentCount: summary?.agents.length ?? 0,
+				overridden: !isUser && overridden.has(modeId),
+				winsOverride: isUser && overridden.has(modeId),
+			};
+		});
 	};
 
-	createEffect(() => {
-		state.activeConversationId;
-		void refresh();
-	});
+	/** 插件行状态：把该插件下模式的覆盖情况聚合成一句话 */
+	const statusOf = (plugin: PluginManifest): { kind: 'ok' | 'warn' | 'info'; text: string } => {
+		const modes = modesOf(plugin);
+		if (modes.some((m) => m.winsOverride)) return { kind: 'info', text: '覆盖生效' };
+		const covered = modes.filter((m) => m.overridden).length;
+		if (covered > 0) return { kind: 'warn', text: `${covered} 个模式被覆盖` };
+		return { kind: 'ok', text: '正常' };
+	};
+
+	/** 打开用户插件根目录：优先用后端返回的路径，老服务端没有这个字段时从任一用户插件目录反推 */
+	const openPluginsDir = () => {
+		const direct = userDir();
+		if (direct) {
+			void shell.openPath(direct);
+			return;
+		}
+		const sample = plugins().find((p) => p.source === 'user' && p.dir)?.dir;
+		if (sample) void shell.openPath(sample.substring(0, Math.max(sample.lastIndexOf('\\'), sample.lastIndexOf('/'))));
+		else void alertMsgbox('没有用户插件', '用户插件目录在 ~/.mindthegap-harness/plugins/，目前还没有放入任何插件。');
+	};
+
+	const reload = async () => {
+		flashServiceWriting();
+		const result = await actions.reloadPlugins();
+		await refresh();
+		if (result.ok) flashServiceSaved();
+		else flashServiceFailed();
+	};
+
+	const remove = async (plugin: PluginManifest) => {
+		if (plugin.source !== 'user') return;
+		const ok = await confirmMsgbox(
+			'删除插件',
+			`确定要删除插件「${plugin.name}」吗？它提供的 ${plugin.modes.length} 个模式会一起失效。\n插件目录会被移到 ~/.mindthegap-harness/plugins-trash/，需要时可以还原。`,
+			'删除',
+		);
+		if (!ok) return;
+		flashServiceWriting();
+		const result = await deletePlugin(plugin.id);
+		await refresh();
+		if (result.ok) {
+			flashServiceSaved();
+		} else {
+			flashServiceFailed();
+			void alertMsgbox('删除失败', result.error ?? '插件没能删除（Service 可能还跑着旧版本）。');
+		}
+	};
 
 	return (
-		<div class={common.settingGroup}>
-			<div class={common['settingGroup-label']}>
-				请求日志（当前会话，最近 50 条）
-				<span style={{ 'margin-left': '10px' }}>
-					<ffbox-button onclick={() => void refresh()}>刷新</ffbox-button>
-					<ffbox-button
-						style={{ 'margin-left': '6px' }}
-						onclick={async () => {
-							const convId = state.activeConversationId;
-							if (!convId) return;
-							await clearRequests(convId);
-							void refresh();
-						}}
-					>
-						清空
-					</ffbox-button>
-				</span>
+		<div class={common.page}>
+			<PageHeader
+				title="插件与模式"
+				badge={`${plugins().length} 个插件 · ${plugins().reduce((n, p) => n + p.modes.length, 0)} 个模式`}
+				actions={
+					<>
+						<ffbox-button size="small" onclick={openPluginsDir}>打开插件目录</ffbox-button>
+						<ffbox-button type="primary" size="small" onclick={() => void reload()}>重新加载全部</ffbox-button>
+					</>
+				}
+				// tip="插件来自应用内置 plugins/ 与用户目录 ~/.mindthegap-harness/plugins/。点「查看模式」展开一个插件，里面的模式只读；同名模式以用户插件为准，内置的那条会标记「被用户插件覆盖」。模式配置就是插件目录里的 mode.json，改动后重新加载生效。"
+			/>
+
+			<div class={common.tableWrap}>
+				<table class={common.table}>
+					<thead>
+						<tr>
+							<th style={{ width: '30%' }}>插件</th>
+							<th style={{ width: '12%' }}>来源</th>
+							<th style={{ width: '14%' }}>模式</th>
+							<th style={{ width: '18%' }}>状态</th>
+							<th style={{ width: '26%', 'text-align': 'right' }}>操作</th>
+						</tr>
+					</thead>
+					<tbody>
+						<For each={plugins()}>
+							{(plugin) => {
+								const isUser = () => plugin.source === 'user';
+								const status = () => statusOf(plugin);
+								return (
+									<>
+										<tr classList={{ [common.tableOpen]: openId() === plugin.id }}>
+											<td>
+												<div class={common.tableStrong} title={plugin.dir}>{plugin.name}</div>
+												<div class={`${common.tableSub} ${common.tableMono}`}>{plugin.id}</div>
+											</td>
+											<td><span class={common.badge}>{isUser() ? '用户' : '内置'}</span></td>
+											<td>
+												<div class={common.tableStrong}>{plugin.modes.length} 个</div>
+												{/* <div class={common.tableSub}>点右侧「查看模式」</div> */}
+											</td>
+											<td><StatusText kind={status().kind} dot>{status().text}</StatusText></td>
+											<td>
+												<div class={common.tableActions}>
+													<ffbox-button
+														type="noBg"
+														size="small"
+														onclick={() => setOpenId(openId() === plugin.id ? null : plugin.id)}
+													>{openId() === plugin.id ? '收起' : '详情'}</ffbox-button>
+													<ffbox-button
+														type="noBg"
+														size="small"
+														prop:disabled={!plugin.dir}
+														title={plugin.dir ?? '插件目录未知'}
+														onclick={() => { if (plugin.dir) void shell.openPath(plugin.dir); }}
+													>打开文件夹</ffbox-button>
+													<ffbox-button
+														type="danger"
+														size="small"
+														prop:disabled={!isUser()}
+														title={isUser() ? '移到回收目录' : '内置插件不能删除'}
+														onclick={() => void remove(plugin)}
+													>🗑️</ffbox-button>
+												</div>
+											</td>
+										</tr>
+									<ExpandRow when={openId() === plugin.id}>
+										{() => <ModeDashboard plugin={plugin} modes={modesOf(plugin)} />}
+									</ExpandRow>
+									</>
+								);
+							}}
+						</For>
+					</tbody>
+				</table>
+				<Show when={plugins().length === 0}>
+					<div class={common.tableEmpty}>还没有加载到插件。点右上角「重新加载全部」重新扫描插件目录。</div>
+				</Show>
 			</div>
-			<Show when={!state.activeConversationId}>
-				<div class={common['settingGroup-desc']}>先打开一个会话，这里会显示它的 LLM 请求账本。</div>
-			</Show>
-			<Show when={state.activeConversationId && records().length === 0 && !loading()}>
-				<div class={common['settingGroup-desc']}>还没有记录（或 requestLog 被关闭了）。</div>
-			</Show>
-			<Show when={records().length > 0}>
-				<div style={{ 'font-size': '0.85em', color: 'var(--fontColorDim)', 'line-height': '1.7' }}>
-					<For each={records()}>
-						{(r) => (
-							<div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap' }}>
-								<span>{new Date(r.startedAt).toLocaleTimeString('zh-CN')}</span>
-								<span>{r.agentName ?? '(llm 层)'}</span>
-								<span>{r.purpose}</span>
-								<span>{r.model}</span>
-								<span>{r.usage?.input ?? 0}↑ {r.usage?.output ?? 0}↓</span>
-								<span>{r.durationMs}ms</span>
-								<span style={{ color: r.status === 'success' ? 'inherit' : 'var(--error)' }}>{r.status}</span>
-							</div>
-						)}
+
+			<Show when={state.pluginErrors.length > 0}>
+				<div class={`${common.notice} ${common.noticeError}`}>
+					<For each={state.pluginErrors}>
+						{(err) => <div>[{err.level}] {[err.pluginId, err.modeId, err.agentId].filter(Boolean).join('/')} {err.message}</div>}
 					</For>
 				</div>
 			</Show>
@@ -242,85 +200,71 @@ function RequestLogReadonly() {
 	);
 }
 
-export function PluginModeTab() {
-	/** 这里选的是「要查看 / 编辑哪个模式」，不是聊天用的当前模式（那在本机组） */
-	const [selectedModeId, setSelectedModeId] = createSignal(state.chatConfig.modeId);
-	const modeOptions = createMemo(() => state.modes.map((m) => ({ value: m.id, label: `${m.ui?.icon ?? ''} ${m.name}`.trim() })));
-
-	createEffect(() => {
-		// 模式列表变化（插件重载）后，保证选中的模式依然存在
-		const ids = state.modes.map((m) => m.id);
-		if (ids.length > 0 && !ids.includes(selectedModeId())) setSelectedModeId(ids[0]);
-	});
+/** 展开区：统计卡 + 模式卡片网格。整块只读，没有任何编辑入口 */
+function ModeDashboard(props: { plugin: PluginManifest; modes: ModeInfo[] }) {
+	const totalAgents = () => props.modes.reduce((n, m) => n + m.agentCount, 0);
+	const rootAgentCount = () => new Set(props.modes.map((m) => m.rootAgent)).size;
+	const overrideCount = () => props.modes.filter((m) => m.overridden || m.winsOverride).length;
+	const statusOfMode = (mode: ModeInfo) => mode.winsOverride
+		? { className: styles.cardInfo, text: '覆盖生效' }
+		: mode.overridden
+			? { className: styles.cardWarn, text: '被用户插件覆盖' }
+			: { className: '', text: '正常' };
 
 	return (
-		<div>
-			<div class={common.settingGroup}>
-				<div class={common['settingGroup-label']}>插件</div>
-				<div class={common['settingGroup-desc']}>
-					插件目录：应用内置 <code>plugins/</code> 与用户目录 <code>~/.mindthegap-harness/plugins/</code>。
-					同名模式以用户插件为准（会被标记「被覆盖」）。
+		<div class={styles.dashboard}>
+			<div class={styles.dashHead}>
+				<div class={styles.dashTitle}>
+					{props.plugin.name}
+					<InfoIcon tip="模式定义在插件目录的 mode.json 里，这里只读。改动文件后点页头「重新加载全部」生效；同名模式以用户插件为准。" />
 				</div>
-				<For each={state.modes}>
-					{(m) => (
-						<div style={{ padding: '6px 0', 'font-size': '0.9em' }}>
-							<span>{m.ui?.icon ?? '🧩'} </span>
-							<strong>{m.name}</strong>
-							<span style={{ color: 'var(--fontColorDim)' }}> （{m.id}）</span>
-							<span style={{ color: 'var(--fontColorDim)' }}> — 来自插件 {m.pluginName}</span>
-							<Show when={m.overridden}>
-								<span style={{ color: 'hwb(35 80% 45%)' }}> [被用户插件覆盖]</span>
-							</Show>
-							<div style={{ color: 'var(--fontColorDim)', 'font-size': '0.85em' }}>
-								{m.description} ｜ 根 Agent：{m.rootAgent} ｜ 最大深度：{m.maxDepth} ｜ Agent 数：
-								{m.agents.length}
-							</div>
-						</div>
-					)}
-				</For>
-				<Show when={state.pluginErrors.length > 0}>
-					<div style={{ 'margin-top': '8px', 'font-size': '0.85em' }}>
-						<For each={state.pluginErrors}>
-							{(err) => (
-								<div style={{ color: err.level === 'error' ? 'var(--error)' : 'hwb(35 80% 45%)' }}>
-									[{err.level}] {[err.pluginId, err.modeId, err.agentId].filter(Boolean).join('/')} {err.message}
+				<span class={styles.dashTag}>只读 · {props.modes.length} 个模式</span>
+			</div>
+
+			<div class={styles.dashStats}>
+				<div class={styles.stat}>
+					<div class={styles.statValue}>{props.modes.length}</div>
+					<div class={styles.statLabel}>模式</div>
+				</div>
+				<div class={styles.stat}>
+					<div class={styles.statValue}>{totalAgents()}</div>
+					<div class={styles.statLabel}>Agent 总数</div>
+				</div>
+				<div class={styles.stat}>
+					<div class={styles.statValue}>{rootAgentCount()}</div>
+					<div class={styles.statLabel}>根 Agent</div>
+				</div>
+				<div class={styles.stat}>
+					<div class={styles.statValue}>{overrideCount()}</div>
+					<div class={styles.statLabel}>覆盖关系</div>
+				</div>
+			</div>
+
+			<div class={styles.dashGrid}>
+				<For each={props.modes}>
+					{(mode) => {
+						const status = statusOfMode(mode);
+						return (
+							<div
+								class={`${styles.card} ${status.className}`}
+								title={`${mode.name} · ${mode.id} · ${status.text}`}
+							>
+								<div class={styles.cardTop}>
+									<span class={styles.cardName}>{mode.name}</span>
+									<span class={styles.cardDot} />
 								</div>
-							)}
-						</For>
-					</div>
-				</Show>
-				<ffbox-button
-					type="primary"
-					style={{ 'margin-top': '10px' }}
-					onclick={async () => {
-						const result = await actions.reloadPlugins();
-						void alertMsgbox(
-							result.ok ? '已重新加载' : '重载失败',
-							result.ok ? `当前模式：${(result.modes ?? []).join(', ')}` : '请查看上方的加载错误。',
+								<div class={styles.cardId}>{mode.id}</div>
+								<div class={styles.cardFoot}>
+									<span class={styles.cardChip} title={`根 Agent：${mode.rootAgent}`}>{mode.rootAgent}</span>
+									<span class={styles.cardCount}>
+										<strong>{mode.agentCount}</strong><span>Agent</span>
+									</span>
+								</div>
+							</div>
 						);
 					}}
-				>
-					重新加载插件
-				</ffbox-button>
+				</For>
 			</div>
-
-			<div class={common.settingGroup}>
-				<div class={common['settingGroup-label']}>模式配置</div>
-				<ffbox-dropdown-input
-					class={common.ffboxDropdown}
-					prop:list={toMenuItems(modeOptions())}
-					prop:text={modeOptions().find((o) => o.value === selectedModeId())?.label ?? selectedModeId()}
-					prop:readonly={true}
-					onchange={(e) => setSelectedModeId(e.detail as string)}
-				/>
-				<div class={common['settingGroup-desc']} style={{ 'margin-top': '8px' }}>
-					下面编辑的是选中模式的配置文件；它对所有连到这个服务的客户端生效。聊天时用哪个模式请到「外观」页选。
-				</div>
-			</div>
-
-			<ModeJsonEditor modeId={selectedModeId()} />
-			<AgentsReadonly modeId={selectedModeId()} />
-			<RequestLogReadonly />
 		</div>
 	);
 }

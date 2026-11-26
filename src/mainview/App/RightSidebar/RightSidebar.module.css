@@ -2,7 +2,7 @@
  * 右侧栏（待办清单 + 后台任务）样式
  *
  * 与左侧边栏同一套语义：收起时整条归零（连 border 一起消失），展开时由 App 的
- * rightSidebarWidth 控制宽度。内容走主题令牌，换密度 / 强调色整条一起变。
+ * rightSidebarWidth 控制宽度。内容走主题令牌，随深浅色一起变。
  */
 
 .rightSidebar {

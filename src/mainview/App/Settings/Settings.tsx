@@ -11,6 +11,7 @@ import { For, onCleanup, onMount, Show } from 'solid-js';
 import { useTooltip } from 'ffbox-ui';
 import { state, actions, hasPermission } from '@mainview/stores';
 import type { SettingsTabId } from '@mainview/stores';
+import { settingsSaveFeedback } from '@mainview/logic/settingsSaveFeedback';
 import { startSettingsDrag, setSettingsTravelMeasure } from './useSettingsDrag';
 import { AppearanceTab } from './AppearanceTab';
 import { UsageTab } from './UsageTab';
@@ -127,15 +128,37 @@ export default function Settings() {
 
 						{/* 两组各包一层：悬浮时淡边框框住整组，tooltip 说明这一组写去哪 */}
 						<div class={styles.settingsTabs}>
-							<div class={styles.settingsTabScope}>
+							<div
+								class={styles.settingsTabScope}
+								{...useTooltip('本机设置 · 只写当前设备的 localStorage，换设备或换服务不会带过去', 'br')}
+							>
 								<For each={LOCAL_TABS}>{(tab) => <TabButton tab={tab} />}</For>
 							</div>
 
 							<span class={styles.settingsTabSplit} />
 
-							<div class={styles.settingsTabScope}>
+							<div
+								class={styles.settingsTabScope}
+								{...useTooltip('服务设置 · 改动经防抖写入 settings.json / 插件目录，所有连到该服务的客户端共享', 'br')}
+							>
 								<For each={visibleServiceTabs()}>{(tab) => <TabButton tab={tab} />}</For>
 							</div>
+
+							{/* 写入反馈：固定占 Tab 栏右侧空白区，两条链路用不同颜色 */}
+							<Show when={settingsSaveFeedback()}>
+								{(feedback) => (
+									<div
+										class={styles.saveBadge}
+										data-kind={feedback().kind}
+										classList={{ [styles.saveBadgeHidden]: !feedback().visible }}
+									>
+										<span class={styles.saveBadgeIcon}>
+											{feedback().kind === 'writing' ? '◌' : feedback().kind === 'failed' ? '✕' : '✓'}
+										</span>
+										{feedback().text}
+									</div>
+								)}
+							</Show>
 						</div>
 					</div>
 

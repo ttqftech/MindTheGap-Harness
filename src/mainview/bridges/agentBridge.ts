@@ -6,7 +6,7 @@
  * 所有 Agent 相关操作（会话、设置、运行、流式）全部走此 bridge。
  */
 
-import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, AuthInfo, ChatConfig, ConversationMeta, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, ImageQuality, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, SettingsPatch, SettingsSnapshot, UserConfig, VideoCodec, VideoQuality } from '@shared/agent';
+import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, AuthInfo, ChatConfig, ConversationMeta, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, ImageQuality, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, UserConfig, VideoCodec, VideoQuality } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { sha256Hex } from '@shared/sha256';
 
@@ -614,12 +614,39 @@ export interface PluginLoadErrorInfo {
 	message: string;
 }
 
-/** 插件（含加载错误 / 被覆盖标记） */
-export async function getPlugins(): Promise<{ plugins: unknown[]; errors: PluginLoadErrorInfo[]; overridden: string[] }> {
+/** 插件（含加载错误 / 被覆盖标记 / 用户插件目录） */
+export async function getPlugins(): Promise<{
+	plugins: PluginManifest[];
+	errors: PluginLoadErrorInfo[];
+	overridden: string[];
+	userDir?: string;
+}> {
 	try {
 		return await httpFetch('/api/plugins');
 	} catch {
 		return { plugins: [], errors: [], overridden: [] };
+	}
+}
+
+/** 删除一个用户插件：后端把它移到 plugins-trash/ 并重新加载，内置插件会被拒绝 */
+export async function deletePlugin(id: string): Promise<{ ok: boolean; error?: string; trashedTo?: string }> {
+	try {
+		return await httpFetch('/api/plugins/delete', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ id }),
+		});
+	} catch (e) {
+		const raw = String((e as { message?: string })?.message ?? e);
+		const json = raw.match(/\{.*\}$/)?.[0];
+		if (json) {
+			try {
+				return { ok: false, error: (JSON.parse(json) as { error?: string }).error ?? raw };
+			} catch {
+				// 解析失败就用原文
+			}
+		}
+		return { ok: false, error: raw };
 	}
 }
 
