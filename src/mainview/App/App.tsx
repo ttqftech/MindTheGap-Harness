@@ -12,7 +12,7 @@ import { setFFBoxContainer } from '@mainview/bridges/ffboxBridge';
 import { state, setState, actions, initApp, getActiveConversation, isConversationAlive, isAuthed } from '@mainview/stores';
 import { newConversation } from '@mainview/logic/appCommands';
 import { stopRun, initRunController } from '@mainview/logic/runController';
-import { autoConnect, startConnectionWatch } from '@mainview/logic/authController';
+import { autoConnect } from '@mainview/logic/authController';
 import styles from './App.module.css';
 
 export default function App() {
@@ -65,9 +65,7 @@ export default function App() {
 		initRunController();
 
 		// 登录 / 掉线：启动时自动试一次（保存的凭据，没有就用空口令试管理员），
-		// 之后每 10s 探活一次 —— 没有 WebSocket，只能靠轮询发现服务没了
 		void autoConnect();
-		startConnectionWatch();
 
 		// 初始化主题
 		const mode = initTheme();

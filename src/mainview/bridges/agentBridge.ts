@@ -1,12 +1,12 @@
 /**
- * agentBridge — Agent Service HTTP + SSE（对齐 FFBox 的 serviceBridge 职责）
+ * agentBridge — Agent Service HTTP + SSE + 登录态 WebSocket（对齐 FFBox 的 serviceBridge 职责）
  *
- * 重构后：纯 HTTP + SSE，不再有 RPC 回退。
+ * HTTP + SSE + 一条登录态保活 WS
  * Agent Service 可脱离 electrobun 独立运行。
  * 所有 Agent 相关操作（会话、设置、运行、流式）全部走此 bridge。
  */
 
-import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, AuthInfo, ChatConfig, ConversationMeta, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, ImageQuality, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, UserConfig, VideoCodec, VideoQuality } from '@shared/agent';
+import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, UserConfig } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { sha256Hex } from '@shared/sha256';
 
@@ -46,6 +46,47 @@ export function endpointText(e: ServiceEndpoint = endpoint): string {
 	return `${e.host}:${e.port}`;
 }
 
+// #endregion
+
+// #region 公用 HTTP 函数
+
+/** 带上 Authorization 的请求头（没登录时原样返回，便于「登录前也要能访问」的接口） */
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+	const headers: Record<string, string> = { ...extra };
+	if (sessionId) headers['Authorization'] = `Bearer ${sessionId}`;
+	return headers;
+}
+
+async function httpFetch<T>(path: string, init?: RequestInit): Promise<T> {
+	const resp = await fetch(`${baseUrlOf(endpoint.host, endpoint.port)}${path}`, {
+		...init,
+		headers: authHeaders(init?.headers as Record<string, string> | undefined),
+	});
+	if (!resp.ok) {
+		const text = await resp.text().catch(() => '');
+		throw new Error(`HTTP ${resp.status}: ${text}`);
+	}
+	return resp.json();
+}
+
+/** 从 httpFetch 抛出的错误里取出后端的业务 error 字段（`{ ok:false, error }`） */
+function businessError(e: unknown): string {
+	const raw = String((e as Error)?.message ?? e);
+	const json = raw.match(/\{.*\}$/)?.[0];
+	if (json) {
+		try {
+			return (JSON.parse(json) as { error?: string }).error ?? raw;
+		} catch {
+			// 解析失败就用原文
+		}
+	}
+	return raw;
+}
+
+// #endregion
+
+// #region 媒体附件（图片 / 视频 / 音频）
+
 /**
  * 会话附件的展示 URL（直接塞给 `<img src>`）。
  *
@@ -56,8 +97,6 @@ export function getAttachmentUrl(conversationId: string, file: string): string {
 	const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
 	return `${baseUrlOf(endpoint.host, endpoint.port)}/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(file)}${query}`;
 }
-
-// #region 媒体附件（图片 / 视频 / 音频）
 
 /** prepare / upload 共用的一组参数：内容 hash + 当前档位 + 视频编码（音频忽略后两项） */
 export type MediaParams = MediaPrepareRequest;
@@ -134,37 +173,34 @@ export function getSession(): string | null {
 	return sessionId;
 }
 
-/** 带上 Authorization 的请求头（没登录时原样返回，便于「登录前也要能访问」的接口） */
-function authHeaders(extra?: Record<string, string>): Record<string, string> {
-	const headers: Record<string, string> = { ...extra };
-	if (sessionId) headers['Authorization'] = `Bearer ${sessionId}`;
-	return headers;
+let sessionWatch: WebSocket | null = null;
+
+/**
+ * 登录后挂一条长连接：连接活着 = 会话在线，关闭 = 掉线（照抄 FFBox serviceBridge 的 WS 事件）。
+ * ⚠️ 浏览器 WebSocket 不能带 Authorization 头，sessionId 走 query（与现有 SSE 同做法）。
+ */
+export function openSessionWatch(onClose: () => void): void {
+	closeSessionWatch();
+	const currentSessionId = sessionId;
+	if (!currentSessionId) return;
+	const ws = new WebSocket(`ws://${endpoint.host}:${endpoint.port}/api/auth/ws?sessionId=${encodeURIComponent(currentSessionId)}`);
+	sessionWatch = ws;
+	ws.onclose = () => {
+		if (sessionWatch !== ws) return;	// 用户主动关闭时此处被清空，不报掉线
+		sessionWatch = null;
+		onClose();
+	};
+	ws.onerror = () => { /* close 一定紧随其后，交给 onclose 统一处理（FFBox 同做法） */ };
 }
 
-async function httpFetch<T>(path: string, init?: RequestInit): Promise<T> {
-	const resp = await fetch(`${baseUrlOf(endpoint.host, endpoint.port)}${path}`, {
-		...init,
-		headers: authHeaders(init?.headers as Record<string, string> | undefined),
-	});
-	if (!resp.ok) {
-		const text = await resp.text().catch(() => '');
-		throw new Error(`HTTP ${resp.status}: ${text}`);
-	}
-	return resp.json();
-}
-
-/** 从 httpFetch 抛出的错误里取出后端的业务 error 字段（`{ ok:false, error }`） */
-function businessError(e: unknown): string {
-	const raw = String((e as Error)?.message ?? e);
-	const json = raw.match(/\{.*\}$/)?.[0];
-	if (json) {
-		try {
-			return (JSON.parse(json) as { error?: string }).error ?? raw;
-		} catch {
-			// 解析失败就用原文
-		}
-	}
-	return raw;
+/** 主动关闭：先摘掉 onclose，别把「用户点断开 / 换目标」误报成掉线 */
+export function closeSessionWatch(): void {
+	const ws = sessionWatch;
+	sessionWatch = null;
+	if (!ws) return;
+	ws.onclose = null;
+	ws.onerror = null;
+	ws.close();
 }
 
 // #endregion
@@ -175,7 +211,7 @@ function businessError(e: unknown): string {
  * 登录。口令在这里算 SHA-256（明文不出本机），失败时后端只回 `isSuccess:false`，
  * 由调用方翻成「用户名错误 / 密码错误」。
  */
-export async function login(username: string, password: string): Promise<{ ok: boolean; error?: string; sessionId?: string; username?: string; permissions?: AuthInfo['permissions'] }> {
+export async function login(username: string, password: string): Promise<{ ok: boolean; error?: string; sessionId?: string; username?: string; permissions?: Permission[] }> {
 	try {
 		const result = await httpFetch<LoginResult>('/api/auth/login', {
 			method: 'POST',
@@ -188,15 +224,6 @@ export async function login(username: string, password: string): Promise<{ ok: b
 		return { ok: true, sessionId: result.sessionId, username, permissions: result.permissions ?? [] };
 	} catch (e) {
 		return { ok: false, error: `登录失败：${businessError(e)}` };
-	}
-}
-
-/** 当前登录态。session 失效（服务重启过）时返回 null */
-export async function getAuthInfo(): Promise<AuthInfo | null> {
-	try {
-		return await httpFetch<AuthInfo>('/api/auth/session');
-	} catch {
-		return null;
 	}
 }
 

@@ -215,7 +215,7 @@
 			color: var(--text-secondary);
 		}
 		tbody tr.tableOpen { background-color: var(--accent-soft); }
-		tbody tr.tableEdit > td { padding: 0; background-color: var(--bg-sub1-header); }
+		tbody tr.tableEdit > td { height: auto; padding: 0; background-color: var(--bg-sub1-header); }
 	}
 }
 .tableEmpty {
@@ -225,23 +225,21 @@
 	color: var(--text-tertiary);
 }
 
-/* ---------- 表格行内展开 / 收起动画（模型 · 插件 · MCP 共用） ---------- */
-@keyframes expandIn {
-	from { opacity: 0; transform: translateY(-8px); }
-	to { opacity: 1; transform: translateY(0); }
+/* ---------- 表格行内展开：与 RenderTree 的 Collapsible 同款 0fr ↔ 1fr 高度折叠 ----------
+   不测量高度、不淡入上浮；内容按需挂载，收起时等过渡播完再卸载。 */
+.collapsible {
+	display: grid;
+	grid-template-rows: 0fr;
+	transition: grid-template-rows var(--dur) var(--ease);
 }
-@keyframes expandOut {
-	from { opacity: 1; transform: translateY(0); }
-	to { opacity: 0; transform: translateY(-8px); }
-}
-.expandAnim {
-	animation: expandIn 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-.expandClosing .expandAnim {
-	animation: expandOut 180ms ease-in both;
+.collapsible[data-open] { grid-template-rows: 1fr; }
+/* 裁剪层：不能带 padding，否则折叠时撑不到 0，会留一条空边 */
+.clip {
+	overflow: hidden;
+	min-height: 0;
 }
 @media (prefers-reduced-motion: reduce) {
-	.expandAnim, .expandClosing .expandAnim { animation-duration: 1ms; }
+	.collapsible { transition-duration: 1ms; }
 }
 .tableStrong {
 	font-size: var(--fs-s);

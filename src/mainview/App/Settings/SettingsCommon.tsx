@@ -171,8 +171,9 @@ export function TableAction(props: {
 }
 
 /**
- * 表格行内展开：进入淡入下滑、收起淡出上移。收起时延迟卸载，等动画播完再移除 DOM，
- * 模型 / 插件 / MCP 三张表共用。children 传函数，保证只在挂载时求值一次。
+ * 表格行内展开：与 RenderTree 的 Collapsible 同款高度折叠（`grid-template-rows: 0fr ↔ 1fr`）。
+ * 内容是按需挂载的（不像消息块那样常驻），所以展开时要等 0fr 的起始帧渲染出来再置 data-open，
+ * 收起时等 180ms 过渡播完再卸载。children 传函数，保证只在挂载时求值一次。
  */
 export function ExpandRow(props: {
 	when: boolean;
@@ -180,26 +181,43 @@ export function ExpandRow(props: {
 	children: () => JSX.Element;
 }) {
 	const [mounted, setMounted] = createSignal(props.when);
-	const [closing, setClosing] = createSignal(false);
+	const [opened, setOpened] = createSignal(props.when);
+	let raf: number | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	createEffect(() => {
+		if (raf !== undefined) {
+			cancelAnimationFrame(raf);
+			raf = undefined;
+		}
 		if (props.when) {
 			clearTimeout(timer);
-			setClosing(false);
-			setMounted(true);
+			if (untrack(mounted)) setOpened(true);
+			else {
+				setMounted(true);
+				// 两次 rAF：第一帧确保 0fr 的起始帧已经被绘制，第二帧再切到 1fr，
+				// 否则浏览器会把刚插入的元素直接按终态渲染，过渡不触发。
+				raf = requestAnimationFrame(() => {
+					raf = requestAnimationFrame(() => setOpened(true));
+				});
+			}
 		} else if (untrack(mounted)) {
-			setClosing(true);
+			setOpened(false);
 			timer = setTimeout(() => setMounted(false), 180);
 		}
 	});
-	onCleanup(() => clearTimeout(timer));
+	onCleanup(() => {
+		if (raf !== undefined) cancelAnimationFrame(raf);
+		clearTimeout(timer);
+	});
 
 	return (
 		<Show when={mounted()}>
-			<tr class={common.tableEdit} classList={{ [common.expandClosing]: closing() }}>
+			<tr class={common.tableEdit}>
 				<td colspan={props.colSpan ?? 5}>
-					<div class={common.expandAnim}>{props.children()}</div>
+					<div class={common.collapsible} data-open={opened() ? '' : undefined}>
+						<div class={common.clip}>{props.children()}</div>
+					</div>
 				</td>
 			</tr>
 		</Show>

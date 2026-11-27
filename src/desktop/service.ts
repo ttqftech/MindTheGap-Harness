@@ -38,15 +38,16 @@ let ownService: ServiceHandle | null = null;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** 探活：可达且回 { ok: true } 才算健康。不用 AbortController —— Cottontail 的 fetch 是自研实现， race 兜底更稳 */
+/**
+ * 探活：可达且回 { ok: true } 才算健康。
+ * race 兜底超时，目的是要一个确定性的 2s 上界，且与 dev 侧 node 行为一致。
+ */
 async function probeHealth(timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const resp = await Promise.race([
 			fetch(HEALTH_URL),
-			new Promise<null>((resolve) => {
-				timer = setTimeout(() => resolve(null), timeoutMs);
-			}),
+			sleep(timeoutMs) as any,
 		]);
 		if (!resp || !resp.ok) return false;
 		const info = JSON.parse(await resp.text()) as { ok?: boolean };

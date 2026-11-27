@@ -1,16 +1,16 @@
 /**
  * ServiceGate — 未登录时的整屏闸门（= FFBox 的 loginArea / disconnectArea）
  *
- * 为什么是整屏而不是覆盖层：需求要求「未登录时两个侧边栏不打开且不允许打开」，
- * 那两个侧边栏干脆不渲染，这里独占 clientArea。
+ * 为什么是整屏而不是覆盖层：需求要求「未登录时两个侧边栏不打开且不允许打开」，那两个侧边栏干脆不渲染，这里独占 clientArea。
  *
  * 三个职责：
  *   ① 连接：**手动填 IP / 端口 / 用户名 / 密码**（默认本机 127.0.0.1:18999）
  *   ② 掉线提示 + 重试（服务没响应、会话失效都走这里）
  *   ③ 「最近连接」：点一条就用它保存的地址与凭据再连一次
  *
- * ⚠️ 目标行（灰底那条）显示的是**输入框里那个地址**的探活结果 —— 它同时承担
- *   「连的是哪个服务、是不是本应用托管」这个指示，因为这是用户最需要知道这件事的时刻。
+ * 面板可见期间自己每 10s 复探一次输入框里的地址（服务重启 / 恢复不用手点）。
+ *
+ * ⚠️ 目标行（灰底那条）显示的是**输入框里那个地址**的探活结果 —— 它同时承担「连的是哪个服务、是不是本应用托管」这个指示，因为这是用户最需要知道这件事的时刻。
  */
 
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, For } from 'solid-js';
@@ -63,7 +63,11 @@ export default function ServiceGate() {
 
 	// #region 目标探活（防抖 400ms：边输 IP 边探活会打出一串请求）
 
+	/** 面板可见时的复探间隔：服务重启 / 恢复不用手点刷新 */
+	const RECHECK_INTERVAL_MS = 10_000;
+
 	let probeTimer: ReturnType<typeof setTimeout> | undefined;
+	let recheckTimer: ReturnType<typeof setInterval> | undefined;
 	let probeSeq = 0;
 
 	const runProbe = async () => {
@@ -72,6 +76,22 @@ export default function ServiceGate() {
 		setProbePid(null);
 		const result = await probeHealthAt(host().trim(), port(), 2000);
 		if (seq !== probeSeq) return;	// 期间又改了输入，这次结果作废
+		setProbe(result ? 'ok' : 'fail');
+		setProbePid(result?.pid ?? null);
+	};
+
+	/**
+	 * 后台复探：不闪「正在检测」，只把结果换成最新的。
+	 * 和 `runProbe` 共用 `probeSeq`，谁后回来谁说了算（期间改了输入，旧结果自动作废）。
+	 */
+	const recheck = async () => {
+		const targetHost = host().trim();
+		const targetPort = port();
+		if (!targetHost || !Number.isFinite(targetPort) || targetPort < 1 || targetPort > 65535) return;
+		const seq = ++probeSeq;
+		const result = await probeHealthAt(targetHost, targetPort, 2000);
+		// 期间改了输入（防抖还没跑到 runProbe）也别把旧地址的结果贴上去
+		if (seq !== probeSeq || targetHost !== host().trim() || targetPort !== port()) return;
 		setProbe(result ? 'ok' : 'fail');
 		setProbePid(result?.pid ?? null);
 	};
@@ -88,7 +108,10 @@ export default function ServiceGate() {
 	};
 
 	createEffect(on([host, portText], scheduleProbe));
-	onCleanup(() => clearTimeout(probeTimer));
+	onCleanup(() => {
+		clearTimeout(probeTimer);
+		clearInterval(recheckTimer);
+	});
 
 	/**
 	 * 输入一改就先把状态打回「正在检测」。
@@ -114,6 +137,11 @@ export default function ServiceGate() {
 		// 先按输入框里的地址探一次（不依赖 effect 的 400ms 防抖，打开面板就能看到状态）
 		scheduleProbe();
 		hostRef?.focus();
+		// 面板可见期间每 10s 复探一次：服务重启 / 恢复不用手点刷新。
+		// 登录成功后本组件卸载，定时器随 onCleanup 一起清掉，登录态由保活 WS 守着。
+		recheckTimer = setInterval(() => {
+			if (!busy()) void recheck();
+		}, RECHECK_INTERVAL_MS);
 	});
 
 	// #region 动作

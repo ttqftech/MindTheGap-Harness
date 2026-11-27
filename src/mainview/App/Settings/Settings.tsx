@@ -91,7 +91,7 @@ export default function Settings() {
 
 	function onPanelMouseDown(e: MouseEvent) {
 		const target = e.target as HTMLElement | null;
-		if (!target) return;
+		if (!target || e.button !== 0) return;
 		if (target.closest(INTERACTIVE_SELECTOR)) return;
 		// 面板内部的 ffbox-* 控件整棵子树都不参与拖拽（shadow DOM 的事件会 retarget 到宿主）。
 		// ⚠️ 只查到面板根节点为止：再往上是 <ffbox-theme-provider> 这类应用级自定义元素，

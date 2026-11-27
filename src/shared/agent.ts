@@ -1144,7 +1144,7 @@ export interface LoginResult {
 	permissions?: Permission[];
 }
 
-/** 当前登录态（GET /api/auth/session 的响应体） */
+/** 当前登录态（用户名 / 权限 / 是否匿名） */
 export interface AuthInfo {
 	username: string;
 	permissions: Permission[];

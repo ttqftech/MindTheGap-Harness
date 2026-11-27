@@ -26,6 +26,7 @@ import * as background from './background';
 import { settings, conversations, conversationMetas, getConversationCtxById, createConversation, getFolderExtraInfo, snapshot, defaultMcpServers, flushAll } from './storage';
 import { guessMimeByFileName, attachmentPath, prepareMedia, uploadAndEncode } from './attachments';
 import { logMsg } from '../shared/utils';
+import { handleSessionUpgrade, closeAllSessionSockets } from './sessionWs';
 
 // 端口可用 MTG_HTTP_PORT 覆盖：调试时想起第二个实例（不杀正在跑的那个）就走它。
 // 主进程（src/desktop/service.ts）与前端都固定用 18999，不受影响。
@@ -281,16 +282,6 @@ export function startHttpServer(options: { channel?: string } = {}) {
 			);
 			if (!authInfo) {
 				sendJson(res, 401, { ok: false, error: '需要登录（未携带有效的 sessionId）' });
-				return;
-			}
-
-			// 当前登录态：前端 10s 轮询用它确认 session 还有效（服务重启后会话全失效）
-			if (req.method === 'GET' && path === '/api/auth/session') {
-				sendJson(res, 200, {
-					username: authInfo.username,
-					permissions: authInfo.permissions,
-					anonymous: authInfo.anonymous ?? false,
-				});
 				return;
 			}
 
@@ -933,6 +924,11 @@ export function startHttpServer(options: { channel?: string } = {}) {
 		}
 	});
 
+	// 登录态保活 WebSocket：只认 /api/auth/ws，别的 upgrade 一律拒掉（照抄 FFBox 的 noServer 按路径分发）
+	server.on('upgrade', (req, socket, head) => {
+		if (!handleSessionUpgrade(req, socket, head)) socket.destroy();
+	});
+
 	serverRef = server;
 	// 端口被占要说人话：独立进程化后最常见的启动失败就是「已经有一个 Service 在跑」
 	// （旧进程 / 开发者手动起的调试服务），裸崩一个 EADDRINUSE 没法定位。
@@ -1016,6 +1012,8 @@ export function cancelAllRunners(): number {
 
 /** 关掉 HTTP 端口监听（SSE 长连接随之断开） */
 export function stopHttpServer(): void {
+	// upgrade 之后的裸 socket 不在 node:http 的连接表里，closeAllConnections 收不到它们
+	closeAllSessionSockets();
 	if (!serverRef) return;
 	serverRef.closeAllConnections?.();
 	serverRef.close(() => logMsg('[HttpServer] Agent HTTP API 已停止监听'));
