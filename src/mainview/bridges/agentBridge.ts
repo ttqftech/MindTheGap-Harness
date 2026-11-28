@@ -101,6 +101,15 @@ export function getAttachmentUrl(conversationId: string, file: string): string {
 /** prepare / upload 共用的一组参数：内容 hash + 当前档位 + 视频编码（音频忽略后两项） */
 export type MediaParams = MediaPrepareRequest;
 
+/**
+ * 媒体准备过程中的阶段进度（hash 阶段的进度由 `logic/mediaHash` 自己抛）。
+ * `percent` 为 null = 没有可靠百分比（视频转码），前端画不确定进度条。
+ */
+export interface MediaProgress {
+	phase: 'upload' | 'encode';
+	percent: number | null;
+}
+
 /** 判重：命中就拿现成的 ref；后端已有 raw 时它自己重编码，前端连字节都不用发 */
 export async function prepareMedia(conversationId: string, params: MediaParams): Promise<MediaPrepareResult> {
 	try {
@@ -118,8 +127,37 @@ export async function prepareMedia(conversationId: string, params: MediaParams):
 	}
 }
 
-/** 只有后端说 needUpload 才调它：裸字节 POST，返回时转码已经完成 */
-export async function uploadMedia(conversationId: string, params: MediaParams, file: File): Promise<MediaPrepareResult> {
+/**
+ * 同一份原始字节同时有两条路径要传（发送 + 上传中点开预览 / 切档）时只传一遍：后来者等同一个 Promise。
+ * 键用 `会话 + hash` —— raw 只由内容和类型决定，跟档位 / 编码无关。
+ * ⭐ 进度也是**广播式**的：后来者加入时立刻拿到当前真实百分比，之后与首发者同步走 ——
+ *    否则 Msgbox 会显示自己那份假的「0% → 100%」，和 chip 上的真实进度对不上，看起来像在传两份。
+ */
+interface UploadJob {
+	promise: Promise<MediaPrepareResult>;
+	listeners: Set<(progress: number) => void>;
+	last: number;
+}
+const uploadsInFlight = new Map<string, UploadJob>();
+
+/**
+ * 只上传原始字节：后端收完就回 `{ ok:true, stage:'received' }`，**不等转码**。
+ *
+ * ⚠️ 用 XHR 而不是 fetch：fetch 规范里没有上传进度事件，`xhr.upload.onprogress` 才有真实百分比
+ *    （`send(File)` 会带 Content-Length，所以 lengthComputable 恒为 true）。
+ *    顺带拿到 `abort()` 的能力，将来要支持「取消上传」不用再改协议。
+ */
+export function uploadMedia(conversationId: string, params: MediaParams, file: File, onProgress?: (progress: number) => void): Promise<MediaPrepareResult> {
+	const inFlightKey = `${conversationId}/${params.hash}`;
+	const running = uploadsInFlight.get(inFlightKey);
+	if (running) {
+		if (onProgress) {
+			running.listeners.add(onProgress);
+			onProgress(running.last);
+		}
+		return running.promise;
+	}
+
 	const query = new URLSearchParams({
 		kind: params.kind,
 		hash: params.hash,
@@ -128,29 +166,59 @@ export async function uploadMedia(conversationId: string, params: MediaParams, f
 		quality: params.quality,
 	});
 	if (params.codec) query.set('codec', params.codec);
-	try {
-		const resp = await fetch(
-			`${baseUrlOf(endpoint.host, endpoint.port)}/api/conversations/${encodeURIComponent(conversationId)}/media/upload?${query.toString()}`,
-			{
-				method: 'POST',
-				headers: authHeaders({ 'Content-Type': file.type || 'application/octet-stream' }),
-				body: file,
-			},
-		);
-		const data = (await resp.json().catch(() => ({}))) as MediaPrepareResult;
-		if (!resp.ok && !data.error) data.error = `HTTP ${resp.status}`;
-		return data;
-	} catch (e) {
-		return { ok: false, error: (e as Error)?.message ?? String(e) };
-	}
+	const url = `${baseUrlOf(endpoint.host, endpoint.port)}/api/conversations/${encodeURIComponent(conversationId)}/media/upload?${query.toString()}`;
+
+	const job: UploadJob = { promise: Promise.resolve({ ok: false }), listeners: new Set(onProgress ? [onProgress] : []), last: 0 };
+	const report = (progress: number) => {
+		job.last = progress;
+		for (const listener of job.listeners) listener(progress);
+	};
+	job.promise = new Promise<MediaPrepareResult>((resolve) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open('POST', url);
+		for (const [name, value] of Object.entries(authHeaders({ 'Content-Type': file.type || 'application/octet-stream' }))) {
+			xhr.setRequestHeader(name, value);
+		}
+		xhr.upload.onprogress = (event) => {
+			if (event.lengthComputable && event.total > 0) report(event.loaded / event.total);
+		};
+		xhr.onload = () => {
+			let data: MediaPrepareResult;
+			try { data = JSON.parse(xhr.responseText) as MediaPrepareResult; } catch { data = { ok: false }; }
+			if (xhr.status < 200 || xhr.status >= 300) {
+				data.ok = false;
+				if (!data.error) data.error = `HTTP ${xhr.status}`;
+			}
+			if (data.ok) report(1);
+			resolve(data);
+		};
+		xhr.onerror = () => resolve({ ok: false, error: '上传失败：连不上 Service（它可能没在运行）' });
+		xhr.onabort = () => resolve({ ok: false, error: '上传已取消' });
+		xhr.send(file);
+	});
+	uploadsInFlight.set(inFlightKey, job);
+	void job.promise.finally(() => uploadsInFlight.delete(inFlightKey));
+	return job.promise;
 }
 
-/** 一步到位：先判重，缺原始字节才上传。发送与 Msgbox 切档都走这里 */
-export async function ensureMedia(conversationId: string, params: MediaParams, file: File): Promise<MediaPrepareResult> {
+/**
+ * 一步到位：**判重 →（缺字节才）上传 → 转码**。
+ *
+ * ⭐ 转码是「第二次 prepare」完成的：upload 只落盘 raw，prepare 的「已有 raw → 本地重编码」
+ *    分支立刻接管，前端一个字节都不用再发。所以三个阶段各自有独立的状态可报：
+ *    `hash`（mediaHash 抛）→ `upload`（XHR 百分比）→ `encode`（无百分比，等 prepare 返回）。
+ */
+export async function ensureMedia(conversationId: string, params: MediaParams, file: File, onProgress?: (progress: MediaProgress) => void): Promise<MediaPrepareResult> {
 	const prepared = await prepareMedia(conversationId, params);
 	if (!prepared.ok) return prepared;
 	if (!prepared.needUpload) return prepared;
-	return uploadMedia(conversationId, params, file);
+
+	onProgress?.({ phase: 'upload', percent: 0 });
+	const uploaded = await uploadMedia(conversationId, params, file, (progress) => onProgress?.({ phase: 'upload', percent: Math.round(progress * 100) }));
+	if (!uploaded.ok) return uploaded;
+
+	onProgress?.({ phase: 'encode', percent: null });
+	return prepareMedia(conversationId, params);
 }
 
 // 媒体默认档位走 GET /api/settings/snapshot 读、PATCH /api/settings 写

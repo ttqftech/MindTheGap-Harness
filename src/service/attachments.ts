@@ -9,14 +9,15 @@
  * - 产物分三类：raw-<hash>.<ext>（原始字节）、<hash>-img-<档>.jpg / <hash>-vid-<档>-<编码>.mp4（转码产物）、*.json（sidecar，存完整引用）。
  *   ⭐ 视频转码后的 mp4 本体直接发给模型，**不抽帧、不生成封面图**。
  *   ⭐ 音频不区分质量档位（token 只跟时长走，≈10 token/s），**原样传输**：产物就是 raw 本身，一次 ffmpeg 都不调。
- * - ⚠️ 转码全部 await 完成才回响应 —— 前端拿到 ref 时产物已经能直接读了。
+ * - ⚠️ 接口分工：`prepareMedia` 一次做完「判重 + （必要时）转码」，返回时产物可用；
+ *   `uploadRaw` 只收字节、收完就返回 `stage:'received'` —— 前端因此能看到「上传 → 转码中」两段真实状态。
  */
 
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { basename, extname, join } from 'node:path';
 import type { ImageQuality, LlmAudioRef, LlmImageRef, LlmVideoRef, MediaKind, MediaPrepareRequest, MediaPrepareResult, VideoCodec, VideoQuality } from '../shared/agent';
-import { DRAFT_MEDIA_CONVERSATION_ID, IMAGE_QUALITY_VALUES, VIDEO_CODEC_VALUES, VIDEO_QUALITY_VALUES } from '../shared/agent';
+import { DRAFT_MEDIA_CONVERSATION_ID, IMAGE_QUALITY_VALUES, MEDIA_MAX_BYTES, VIDEO_CODEC_VALUES, VIDEO_QUALITY_VALUES } from '../shared/agent';
 import { conversationDir, mediaCacheDir } from './storage';
 import { encodeImage, encodeVideo, probeAudio, probeSize, probeVideo } from './media';
 
@@ -80,9 +81,7 @@ const MIME_EXT: Record<string, string> = {
 const VIDEO_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov', '.mkv', '.avi']);
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.opus', '.weba', '.wma', '.aiff', '.aif']);
 
-export const MAX_IMAGE_BYTES = 20 * 1000 * 1000;	// 单张图片上限（超过直接拒收，避免一次上传把会话目录撑爆）
-export const MAX_VIDEO_BYTES = 500 * 1000 * 1000;	// 视频上限：转码后再存，原始文件只是换档位时的素材
-export const MAX_AUDIO_BYTES = 100 * 1000 * 1000;	// 音频上限：原样存，10 分钟 44.1kHz 立体声 WAV 约 100MB
+// 单文件上限统一放在 shared（前端抢先拦一次，这里收字节时再判一次），见 MEDIA_MAX_BYTES
 
 interface MediaTarget {
 	kind: MediaKind;
@@ -375,6 +374,7 @@ export function prepareMedia(conversationId: string, req: MediaPrepareRequest): 
 		if (hydrated) return { ...hydrated, cached: true, needUpload: false };
 		const dir = ensureAttachmentsDir(conversationId);
 		const rawPath = join(dir, target.rawFile);
+		// ⭐ raw 只有「上传收完」才会以正式名存在（接收期间是 .part），所以这里不会读到半截文件
 		if (existsSync(rawPath) && statSync(rawPath).size > 0) {
 			return encodeFromRaw(conversationId, target, statSync(rawPath).size);
 		}
@@ -383,52 +383,83 @@ export function prepareMedia(conversationId: string, req: MediaPrepareRequest): 
 }
 
 /**
- * 流式接收原始字节（**背压**：文件写慢了就暂停请求流，drain 后再恢复），
- * 收完立刻编码（音频只补元信息，不转码），全部完成才返回 —— 这就是「接口成功 = 产物可用」的保证。
+ * **只负责「收原始字节」**：流式落盘（全程背压，先写 `.part`、收完再 rename），收完立刻返回 `stage:'received'`。
  *
+ * ⭐ 与 prepare 分工之后，前端能在「字节收完」和「转码完成」之间看到一个真实的中间态
+ *    （上传百分比 → 转码中）；转码由紧接着的第二次 prepare 拿这份 raw 完成，前端零传输。
+ * ⚠️ 这里**不查 sidecar 缓存**：提前 return 而不读请求体，客户端会看到连接被重置
+ *    （XHR 直接 onerror）。判重是 prepare 的职责，能走到 upload 说明确实要字节。
  * ⚠️ 没有做「边收边转」：ffmpeg 从 stdin 读 MP4 需要 moov 前置，很多相机 / 录屏文件是 moov 后置，直接 pipe 会随机失败。先流式落盘再转码更稳，接收侧仍全程背压，不把整个文件堆进内存。
  */
-export async function uploadAndEncode(
+export async function uploadRaw(
 	conversationId: string,
 	req: MediaPrepareRequest,
 	stream: IncomingMessage,
 ): Promise<MediaPrepareResult> {
 	const { target, error } = resolveMediaTarget(req);
-	if (!target) return { ok: false, error: error ?? '媒体参数不合法' };
-	const key = `${conversationId}/${target.sidecarFile}`;
-	return withEncodeLock(key, async () => {
-		const cached = readSidecar(conversationId, target.sidecarFile);
-		if (cached && productIntact(conversationId, cached)) return { ...cached, cached: true, needUpload: false };
-
-		const dir = ensureAttachmentsDir(conversationId);
-		const rawPath = join(dir, target.rawFile);
-		// 上一次上传半途失败的残留先清掉
-		try { if (existsSync(rawPath)) unlinkSync(rawPath); } catch { /* 清不掉就覆盖写 */ }
-		const maxBytes = target.kind === 'video' ? MAX_VIDEO_BYTES : target.kind === 'audio' ? MAX_AUDIO_BYTES : MAX_IMAGE_BYTES;
-		const received = await receiveRawBody(stream, rawPath, maxBytes);
+	if (!target) {
+		await drainRequest(stream);	// 参数不合法也要把请求体读掉，否则前端拿不到这条错误
+		return { ok: false, error: error ?? '媒体参数不合法' };
+	}
+	const dir = ensureAttachmentsDir(conversationId);
+	const rawPath = join(dir, target.rawFile);
+	// 同一份 raw 被并发上传时串行化，避免两个流互相覆盖同一个文件
+	return withEncodeLock(`${conversationId}/${target.rawFile}`, async () => {
+		// 上一次上传半途失败的残留先清掉（含 .part）
+		for (const stale of [rawPath, `${rawPath}.part`]) {
+			try { if (existsSync(stale)) unlinkSync(stale); } catch { /* 清不掉就覆盖写 */ }
+		}
+		const received = await receiveRawBody(stream, rawPath, MEDIA_MAX_BYTES[target.kind]);
 		if (!received.ok) {
-			try { if (existsSync(rawPath)) unlinkSync(rawPath); } catch { /* 忽略 */ }
+			for (const stale of [rawPath, `${rawPath}.part`]) {
+				try { if (existsSync(stale)) unlinkSync(stale); } catch { /* 忽略 */ }
+			}
 			return { ok: false, error: received.error ?? '接收失败' };
 		}
-		return encodeFromRaw(conversationId, target, received.size ?? 0);
+		return { ok: true, stage: 'received' };
 	});
 }
 
-/** 把请求体写进文件，写盘速度决定接收速度（不整段驻留内存） */
-function receiveRawBody(req: IncomingMessage, filePath: string, maxBytes: number): Promise<{ ok: boolean; size?: number; error?: string }> {
+/** 把请求体读完再回响应（提前回响应会让浏览器中止上传，前端只能看到网络错误） */
+function drainRequest(stream: IncomingMessage): Promise<void> {
 	return new Promise((resolve) => {
-		const output = createWriteStream(filePath);
+		stream.on('error', () => resolve());
+		stream.on('end', () => resolve());
+		stream.resume();
+	});
+}
+
+/**
+ * 把请求体写进文件，写盘速度决定接收速度（不整段驻留内存）。
+ *
+ * ⚠️ 全程写 `<name>.part`，收完才 `rename` 成正式文件名（同盘原子操作）。
+ *    **为什么必须这样**：`prepareMedia` 判断「已经有 raw」只看 `existsSync && size > 0`，
+ *    分不清「写完」和「正在写」。上传中途另一次 prepare 进来（例如点开缩略图预览），
+ *    会拿半截 raw 直接 ffmpeg —— mp4 的 moov 在文件头时照样能解出完整时长，
+ *    于是转出一段**残缺产物 + sidecar**，之后连发送都会命中这份缓存。
+ */
+function receiveRawBody(req: IncomingMessage, filePath: string, maxBytes: number): Promise<{ ok: boolean; size?: number; error?: string }> {
+	const partPath = `${filePath}.part`;
+	return new Promise((resolve) => {
+		const output = createWriteStream(partPath);
 		let total = 0;
 		let overflow = false;
 		let settled = false;
+		const discardPart = () => {
+			try { output.destroy(); } catch { /* 已关 */ }
+			try { if (existsSync(partPath)) unlinkSync(partPath); } catch { /* 删不掉就留着，下次上传开头会清 */ }
+		};
 		const done = (result: { ok: boolean; size?: number; error?: string }) => {
 			if (settled) return;
 			settled = true;
 			resolve(result);
 		};
 
-		output.on('error', (e) => done({ ok: false, error: `写盘失败：${e.message}` }));
-		req.on('error', (e) => { output.destroy(); done({ ok: false, error: `接收失败：${e.message}` }); });
+		output.on('error', (e) => {
+			discardPart();
+			done({ ok: false, error: `写盘失败：${e.message}` });
+		});
+		req.on('error', (e) => { discardPart(); done({ ok: false, error: `接收失败：${e.message}` }); });
 		req.on('data', (chunk: Buffer) => {
 			if (settled) return;
 			total += chunk.length;
@@ -446,10 +477,19 @@ function receiveRawBody(req: IncomingMessage, filePath: string, maxBytes: number
 		});
 		req.on('end', () => {
 			if (overflow) {
+				discardPart();
 				done({ ok: false, error: `文件超过 ${Math.round(maxBytes / 1000 / 1000)} MB 上限` });
 				return;
 			}
-			output.end(() => done({ ok: true, size: total }));
+			output.end(() => {
+				try {
+					renameSync(partPath, filePath);	// 到这一步 raw 才「存在」，prepare 才会认
+					done({ ok: true, size: total });
+				} catch (e) {
+					discardPart();
+					done({ ok: false, error: `落盘失败：${(e as Error).message}` });
+				}
+			});
 		});
 	});
 }

@@ -14,7 +14,7 @@
 import { createEffect, createMemo, createSignal, For, Show, onCleanup } from 'solid-js';
 import { FFBoxPopup, type MenuItem } from 'ffbox-ui';
 import type { Folder, ImageQuality, LlmAttachmentRef, MediaPrepareRequest, ModelConfig, ModeParamControl, ParamValue, VideoCodec, VideoQuality } from '@shared/agent';
-import { DEFAULT_THINKING_PARAM, DRAFT_MEDIA_CONVERSATION_ID } from '@shared/agent';
+import { DEFAULT_THINKING_PARAM, DRAFT_MEDIA_CONVERSATION_ID, MEDIA_MAX_BYTES } from '@shared/agent';
 import { findOption, resolveModeParams, sameParamValue } from '@shared/modeParams';
 import { state as appState, actions, getActiveConversation, getProviderById, loadConversationCtx, refreshConversationMeta, getOverlay, getRunError, getStreamTick } from '@mainview/stores';
 import { diffRenderTree, foldCtxToRenderTree, mergeOverlayCtx } from '@mainview/logic/projection';
@@ -31,20 +31,33 @@ import MTGlogo from './MTG-logo-transparent.svg';
 import { FolderChipIcon, SendIcon, StopIcon, MOCK_PLACEHOLDER_MODEL, clockNow, fmtTokens } from '@mainview/App/ChatView/RenderTree/shared';
 import RenderTreeView from './RenderTree/RenderTree';
 import { createOpenState } from './RenderTree/openState';
-import { hashMediaFile, mediaKindOf } from '@mainview/logic/mediaHash';
+import { mediaKindOf } from '@mainview/logic/mediaHash';
+import { MediaTask, type MediaStageState } from '@mainview/logic/mediaTask';
 import { showMediaPreviewMsgbox } from './MediaPreview';
 import styles from './ChatView.module.css';
 
-/** 输入框里一个待发送的媒体（图片 / 视频 / 音频）；hash 在选入时后台算，发送前 await */
+/**
+ * 输入框里一个待发送的媒体。
+ * ⭐ 后台动作（指纹 / 上传 / 转码）全部收在 `task` 里，chip 与预览 Msgbox **共用这一个 handle**：
+ *    同一段流程只跑一遍，两边的进度天然同步（这也是「上传中点预览不会重传一份」的保证）。
+ */
 interface PendingMedia {
 	id: string;
-	file: File;
-	name: string;
-	kind: 'image' | 'video' | 'audio';
+	task: MediaTask;
 	previewUrl: string;
-	quality: ImageQuality | VideoQuality;	// 音频固定 'original'（不区分档位）
-	codec: VideoCodec;
-	hashPromise: Promise<string>;
+	/** 退订 task 的阶段广播（chip 移除时调用，避免幽灵写入） */
+	stopTask: () => void;
+}
+
+/** 一条媒体当前处在哪一段：指纹 / 上传 / 转码（转码没有可靠百分比，percent 为 null） */
+interface MediaTaskState {
+	stage: 'hash' | 'upload' | 'encode';
+	percent: number | null;
+}
+
+/** 1.2 MB / 3 分钟这种粒度就够了，不必精确到字节 */
+function fmtBytes(bytes: number): string {
+	return bytes >= 1000 * 1000 ? `${(bytes / 1000 / 1000).toFixed(bytes >= 100 * 1000 * 1000 ? 0 : 1)} MB` : `${Math.round(bytes / 1000)} KB`;
 }
 
 // #region 主组件
@@ -57,10 +70,28 @@ export default function ChatView() {
 	 * 发送时先 prepare 判重，缺原始字节才 POST；后端转码完成才返回引用。
 	 */
 	const [pendingMedia, setPendingMedia] = createSignal<PendingMedia[]>([]);
-	/** 内容 hash 单独存一份：算完不换 item 引用，`<For>` 就不会把 chip 重建掉 */
-	const [mediaHashes, setMediaHashes] = createSignal<Record<string, string>>({});
-	/** 正在上传 / 转码媒体（这期间禁用发送，避免只发出半套附件） */
-	const [uploading, setUploading] = createSignal(false);
+	/**
+	 * 每条媒体的阶段进度，按 chip id 单独存（塞进 item 里会让 `<For>` 重建缩略图）。
+	 * 值来自 `task.subscribe()` 的广播 —— 与预览 Msgbox 是**同一份**状态，不是两套各算各的。
+	 */
+	const [mediaProgress, setMediaProgress] = createSignal<Record<string, MediaTaskState>>({});
+	/** 发送按钮的 loading（建会话 → 算指纹 → 上传 / 转码 全在这段里，全完成才发 run） */
+	const [sending, setSending] = createSignal(false);
+
+	/** 更新某条媒体的阶段；同值直接返回旧引用，避免无意义的重渲染（进度回调很密集） */
+	const setMediaTask = (id: string, task: MediaTaskState | null) => {
+		setMediaProgress((prev) => {
+			const old = prev[id];
+			if (!task) {
+				if (!old) return prev;
+				const next = { ...prev };
+				delete next[id];
+				return next;
+			}
+			if (old && old.stage === task.stage && old.percent === task.percent) return prev;
+			return { ...prev, [id]: task };
+		});
+	};
 	/** 拖拽文件悬停在聊天界面上：显示一层投放提示 */
 	const [dragActive, setDragActive] = createSignal(false);
 	/** 一个文件选择框通吃三种媒体：选完之后由 mediaKindOf 判类型，不依赖主进程对话框 */
@@ -571,18 +602,24 @@ export default function ChatView() {
 
 	/**
 	 * 把媒体文件收进待发送区（选择 / 粘贴 / 拖拽共用）。
-	 * ⭐ 判类型与判模型能力都在**拿到文件之后**做：一个 ➕ 按钮事先不知道用户会选什么。
-	 * 预览用本地 object URL；内容 hash 后台异步算，真正发出去前才判重 / 上传。
+	 * ⭐ 判类型、判模型能力、**判大小**都在**拿到文件之后**做：一个 ➕ 按钮事先不知道用户会选什么。
+	 * 预览用本地 object URL；指纹 / 上传 / 转码由 `MediaTask` 统一编排（chip 与 Msgbox 共用）。
 	 */
 	const addMediaFiles = (files: File[]) => {
-		if (isGenerating() || uploading()) return;
+		if (isGenerating() || sending()) return;
 		let blocked: 'image' | 'video' | 'audio' | null = null;
+		const oversize: { name: string; kind: 'image' | 'video' | 'audio'; size: number }[] = [];
 		const accepted = files.filter((file) => {
 			const kind = mediaKindOf(file.type, file.name);
 			if (!kind) return false;
 			if (kind === 'image' && !currentModelSupportsImage()) { blocked = 'image'; return false; }
 			if (kind === 'video' && !currentModelSupportsVideo()) { blocked = 'video'; return false; }
 			if (kind === 'audio' && !currentModelSupportsAudio()) { blocked = 'audio'; return false; }
+			// ⭐ 先在这里挡掉：否则会白算一遍指纹、白传一遍字节，最后由 Service 在收字节时拒收
+			if (file.size > MEDIA_MAX_BYTES[kind]) {
+				oversize.push({ name: file.name, kind, size: file.size });
+				return false;
+			}
 			return true;
 		});
 		if (blocked === 'image') {
@@ -591,30 +628,41 @@ export default function ChatView() {
 			void FFBoxPopup.show({ message: '当前配置的模型不支持视频输入，请调整模型配置或更换其他模型', level: 2 });
 		} else if (blocked === 'audio') {
 			void FFBoxPopup.show({ message: '当前配置的模型不支持音频输入，请调整模型配置或更换其他模型', level: 2 });
+		} else if (oversize.length) {
+			const big = oversize[0];
+			const limit = big.kind === 'image' ? '20 MB' : big.kind === 'video' ? '500 MB' : '100 MB';
+			const label = big.kind === 'image' ? '图片' : big.kind === 'video' ? '视频' : '音频';
+			void FFBoxPopup.show({
+				message: oversize.length > 1
+					? `有 ${oversize.length} 个文件超过${label} ${limit} 上限（如「${big.name}」${fmtBytes(big.size)}），已跳过。请先压缩或剪短再添加。`
+					: `「${big.name}」有 ${fmtBytes(big.size)}，超过${label} ${limit} 上限。请先压缩或剪短再添加。`,
+				level: 2,
+			});
 		}
 		if (!accepted.length) return;
 		const items: PendingMedia[] = accepted.map((file) => {
 			const kind = mediaKindOf(file.type, file.name)!;
-			return {
-				id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+			const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+			// ⭐ 指纹 / 上传 / 转码全部收进这一个 handle；chip 只是订阅它的阶段广播
+			const task = new MediaTask({
 				file,
 				name: file.name || `${kind}-${Date.now()}`,
 				kind,
-				previewUrl: URL.createObjectURL(file),
 				quality: kind === 'image' ? appState.media.imageQuality : kind === 'video' ? appState.media.videoQuality : 'original',
-				codec: currentModelVideoCodec(),
-				hashPromise: hashMediaFile(file).catch(() => ''),
-			};
+				videoCodec: currentModelVideoCodec(),
+			});
+			const stopTask = task.subscribe((state) => {
+				// idle / error 不在 chip 上留痕迹：idle 随发送清场，error 由提示 / Msgbox 负责
+				setMediaTask(id, state.stage === 'idle' || state.stage === 'error' || state.stage === 'waiting' ? null : { stage: state.stage, percent: state.percent });
+			});
+			return { id, task, previewUrl: URL.createObjectURL(file), stopTask };
 		});
 		setPendingMedia((prev) => [...prev, ...items]);
-		for (const item of items) {
-			void item.hashPromise.then((hash) => setMediaHashes((prev) => ({ ...prev, [item.id]: hash })));
-		}
 	};
 
 	/** 点 ➕：走隐藏的 `<input type=file multiple>`（WebView2 / 远程浏览器都可用） */
 	const pickMedia = () => {
-		if (isGenerating() || uploading()) return;
+		if (isGenerating() || sending()) return;
 		mediaInputRef?.click();
 	};
 
@@ -640,7 +688,7 @@ export default function ChatView() {
 		if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
 		e.preventDefault();
 		e.dataTransfer!.dropEffect = 'copy';
-		if (!isGenerating() && !uploading()) setDragActive(true);
+		if (!isGenerating() && !sending()) setDragActive(true);
 	};
 	const handleDragLeave = (e: DragEvent) => {
 		const container = e.currentTarget as HTMLElement;
@@ -649,45 +697,41 @@ export default function ChatView() {
 	const handleDrop = (e: DragEvent) => {
 		e.preventDefault();
 		setDragActive(false);
-		if (isGenerating() || uploading()) return;
+		if (isGenerating() || sending()) return;
 		addMediaFiles([...(e.dataTransfer?.files ?? [])]);
 	};
 
-	/** 点缩略图 → 弹 Msgbox 看后端真实转码产物，并可改这一份附件的清晰度 */
+	/** 点缩略图 → 弹 Msgbox 看后端真实转码产物，并可改这一份附件的清晰度（进度与 chip 同源） */
 	const openMediaPreview = (index: number) => {
 		const item = pendingMedia()[index];
 		if (!item) return;
-		const hash = mediaHashes()[item.id];
-		if (!hash) {
-			void alertMsgbox('还在计算文件指纹', '文件比较大，稍等一下再点开预览。');
-			return;
-		}
 		showMediaPreviewMsgbox({
 			conversationId: appState.activeConversationId ?? DRAFT_MEDIA_CONVERSATION_ID,
-			file: item.file,
-			name: item.name,
-			kind: item.kind,
-			hash,
-			quality: item.quality,
-			codec: item.codec,
-			onApply: (quality) => setPendingMedia((prev) => prev.map((media, i) => (i === index ? { ...media, quality } : media))),
+			task: item.task,
+			onApply: (quality) => { item.task.quality = quality; },
 		});
 	};
 
 	const removePendingMedia = (index: number) => {
-		setPendingMedia((prev) => {
-			const removed = prev[index];
-			if (removed) URL.revokeObjectURL(removed.previewUrl);
-			return prev.filter((_, i) => i !== index);
-		});
+		const removed = pendingMedia()[index];
+		if (removed) {
+			URL.revokeObjectURL(removed.previewUrl);
+			removed.stopTask();	// 退订阶段广播，避免 chip 没了还往登记簿里写
+			setMediaTask(removed.id, null);
+		}
+		setPendingMedia((prev) => prev.filter((_, i) => i !== index));
 	};
 
 	/** 清空待发送媒体并回收本地预览 URL */
 	const clearPendingMedia = () => {
 		setPendingMedia((prev) => {
-			for (const media of prev) URL.revokeObjectURL(media.previewUrl);
+			for (const media of prev) {
+				URL.revokeObjectURL(media.previewUrl);
+				media.stopTask();
+			}
 			return [];
 		});
+		setMediaProgress({});
 	};
 
 	onCleanup(() => {
@@ -697,10 +741,10 @@ export default function ChatView() {
 	const handleSend = async () => {
 		const text = inputText().trim();
 		const media = pendingMedia();
-		if ((!text && !media.length) || isGenerating() || uploading()) return;
-		const hasImages = media.some((item) => item.kind === 'image');
-		const hasVideos = media.some((item) => item.kind === 'video');
-		const hasAudios = media.some((item) => item.kind === 'audio');
+		if ((!text && !media.length) || isGenerating() || sending()) return;
+		const hasImages = media.some((item) => item.task.kind === 'image');
+		const hasVideos = media.some((item) => item.task.kind === 'video');
+		const hasAudios = media.some((item) => item.task.kind === 'audio');
 
 		/** 从 store 组装完整的 ModelConfig（给 AgentRunRequest 用） */
 		function buildModelConfig(): ModelConfig | null {
@@ -748,83 +792,67 @@ export default function ChatView() {
 			return;
 		}
 
-		let conv = getActiveConversation();
-		if (!conv) {
-			// ⚠️ 会话**到这一刻才真的存在**：空白态期间选的目录（`state.draftFolder`）也是在这里
-			//   才加进列表 / 写回后端 —— 点了「新建会话」但一个字没发，后端和侧边栏都不会有痕迹。
-			const draft = appState.draftFolder;
-			let folderId = 'local';
-			if (draft) {
-				const folder = appState.folders.find((f) => sameFolderPath(f.id, draft.id)) ?? actions.addFolder(draft.id);
-				folderId = folder?.id ?? draft.id;
-			}
-			conv = await actions.createConversation(folderId, text.slice(0, 20) || (hasVideos ? '视频任务' : hasImages ? '图片任务' : hasAudios ? '音频任务' : '新会话'));
-			if (!conv) return;
-		} else if (!conv.agentCtx) {
-			// 会话还没有跑过 → 用首句当标题（旧逻辑用 messages 为空判断，现在等价于「没有 ctx」）
-			await actions.renameConversation(conv.id, text.slice(0, 30) || (hasVideos ? '视频任务' : hasImages ? '图片任务' : hasAudios ? '音频任务' : '新会话'));
-		}
-		const convId = conv.id;
-
-		// 会话所属的文件夹就是它的工作目录：「本地」没有 path，等于不传，
-		// 由后端回退到 process.cwd()。文件夹改过之后，下一轮 run 自动用新目录。
-		const runningDir = appState.folders.find((f) => f.id === conv.folderId)?.path;
-
-		/**
-		 * 先 prepare 判重：命中缓存、或后端拿已有 raw 自己转码时，前端一个字节都不用发。
-		 * 只有后端说 needUpload 才 POST 原始字节，且接口要等转码完成才返回。
-		 * ⚠️ 不能传本地路径：前端连的可能是另一台机器上的 Service（保留远程连接能力）。
-		 */
-		// ⭐ 按待发送队列的顺序 push，数组顺序就是用户在输入框里的添加顺序（可混排），后端照此铺开
-		const attachmentRefs: LlmAttachmentRef[] = [];
-		if (media.length) {
-			setUploading(true);
-			try {
-				const hashes = await Promise.all(media.map((item) => item.hashPromise));
-				for (let i = 0; i < media.length; i++) {
-					const item = media[i];
-					if (!hashes[i]) {
-						void alertMsgbox('文件指纹计算失败', `${item.name}：无法读取文件内容，请重新添加。`);
-						return;
-					}
-					const params: MediaPrepareRequest = {
-						kind: item.kind,
-						hash: hashes[i],
-						name: item.name,
-						mime: item.file.type || 'application/octet-stream',
-						quality: item.quality,
-						codec: item.kind === 'video' ? item.codec : undefined,
-					};
-					const result = await agentBridge.ensureMedia(convId, params, item.file);
-					if (!result.ok) {
-						void alertMsgbox('媒体准备失败', `${item.name}：${result.error ?? '未知错误'}`);
-						return;	// 输入文本与待发送媒体都保留，让用户重试
-					}
-					if (result.attachment) attachmentRefs.push(result.attachment);
+		// 校验都过了才开始「真的要发」：发送按钮转 loading，期间输入区与 ➕ / 拖拽全部锁住
+		setSending(true);
+		try {
+			let conv = getActiveConversation();
+			if (!conv) {
+				// ⚠️ 会话**到这一刻才真的存在**：空白态期间选的目录（`state.draftFolder`）也是在这里才加进列表 / 写回后端 —— 点了「新建会话」但一个字没发，后端和侧边栏都不会有痕迹。
+				const draft = appState.draftFolder;
+				let folderId = 'local';
+				if (draft) {
+					const folder = appState.folders.find((f) => sameFolderPath(f.id, draft.id)) ?? actions.addFolder(draft.id);
+					folderId = folder?.id ?? draft.id;
 				}
-			} finally {
-				setUploading(false);
+				conv = await actions.createConversation(folderId, text.slice(0, 20) || (hasVideos ? '视频任务' : hasImages ? '图片任务' : hasAudios ? '音频任务' : '新会话'));
+				if (!conv) return;
+			} else if (!conv.agentCtx) {
+				// 会话还没有跑过 → 用首句当标题（旧逻辑用 messages 为空判断，现在等价于「没有 ctx」）
+				await actions.renameConversation(conv.id, text.slice(0, 30) || (hasVideos ? '视频任务' : hasImages ? '图片任务' : hasAudios ? '音频任务' : '新会话'));
 			}
-		}
+			const convId = conv.id;
 
-		setInputText('');
-		clearPendingMedia();
-		// 用户自己发的消息必须让他看见：哪怕刚才滚上去读历史，也重新贴住底部（之后靠跟随保持）
-		bottomFollow?.jump();
-		// 每轮开始清掉上一轮的折叠记录：根实例是永续的，不清会串到新轮次的同名块上（见块渲染区的说明）
-		// openState.reset();
-		prevTree = null;
-		// 「发起 / 停止 / 回答」全在 runController 里，这里只负责把 UI 上的东西（输入文本、模型配置、工作目录）交给它
-		void startRun({
-			conversationId: convId,
-			userMessage: text,
-			modeId: appState.chatConfig.modeId,
-			runningDir,
-			model: modelConfig,
-			attachments: attachmentRefs,
-			params: runParams(),
-			chatConfig: appState.chatConfig,	// 本轮生效的聊天配置随 run 一起提交，后端固化进该会话的 ctx.json
-		});
+			// 会话所属的文件夹就是它的工作目录：「本地」没有 path，等于不传，
+			// 由后端回退到 process.cwd()。文件夹改过之后，下一轮 run 自动用新目录。
+			const runningDir = appState.folders.find((f) => f.id === conv.folderId)?.path;
+
+			/**
+			 * 每条媒体三步：判重（prepare）→ 缺字节才上传（upload 只收字节）→ 转码（再 prepare）。
+			 * ⭐ 全部走 `task.ensure()` —— 与预览 Msgbox 同一个 handle：同会话同档位已在飞就等同一个 Promise，进度也来自同一次广播（所以上传中点预览不会重传一份，两边状态完全同步）。
+			 * ⚠️ 不能传本地路径：前端连的可能是另一台机器上的 Service（保留远程连接能力）。
+			 */
+			// ⭐ 按待发送队列的顺序 push，数组顺序就是用户在输入框里的添加顺序（可混排），后端照此铺开
+			const attachmentRefs: LlmAttachmentRef[] = [];
+			for (const item of media) {
+				const result = await item.task.ensure(convId);
+				if (!result.ok) {
+					void alertMsgbox('媒体准备失败', `${item.task.name}：${result.error ?? '未知错误'}`);
+					return;	// 输入文本与待发送媒体都保留，让用户重试
+				}
+				if (result.attachment) attachmentRefs.push(result.attachment);
+			}
+
+			setInputText('');
+			clearPendingMedia();
+			// 用户自己发的消息必须让他看见：哪怕刚才滚上去读历史，也重新贴住底部（之后靠跟随保持）
+			bottomFollow?.jump();
+			// 每轮开始清掉上一轮的折叠记录：根实例是永续的，不清会串到新轮次的同名块上（见块渲染区的说明）
+			// openState.reset();
+			prevTree = null;
+			// 「发起 / 停止 / 回答」全在 runController 里，这里只负责把 UI 上的东西（输入文本、模型配置、工作目录）交给它
+			void startRun({
+				conversationId: convId,
+				userMessage: text,
+				modeId: appState.chatConfig.modeId,
+				runningDir,
+				model: modelConfig,
+				attachments: attachmentRefs,
+				params: runParams(),
+				chatConfig: appState.chatConfig,	// 本轮生效的聊天配置随 run 一起提交，后端固化进该会话的 ctx.json
+			});
+		} finally {
+			setSending(false);
+		}
 	};
 
 	const handleKeyDown = (e: KeyboardEvent) => {
@@ -1001,29 +1029,52 @@ export default function ChatView() {
 					{/* 待发送的媒体：本地 object URL 出缩略图；点缩略图弹 Msgbox 调清晰度 */}
 					<Show when={pendingMedia().length > 0}>
 						<div class={styles['input-attachments']}>
-							<For each={pendingMedia()}>{(item, index) => (
-							<span class={styles['attachment-chip']} title={`${item.name} · 点击预览`}>
-								<button class={styles['attachment-thumb-btn']} title="预览" onclick={() => openMediaPreview(index())}>
-									<Show when={item.kind === 'image'}>
-										<img class={styles['attachment-thumb']} src={item.previewUrl} alt={item.name} />
-									</Show>
-									<Show when={item.kind === 'video'}>
-										<video class={styles['attachment-thumb']} src={item.previewUrl} muted preload="metadata" />
-									</Show>
-									<Show when={item.kind === 'audio'}>
-										<span class={styles['attachment-audio-icon']} aria-hidden="true">♫</span>
-									</Show>
-								</button>
-									<span class={styles['attachment-name']}>{item.name}</span>
-									<button
-										class={styles['attachment-remove']}
-										title="移除这份媒体"
-										onclick={() => removePendingMedia(index())}
-									>
-										×
-									</button>
-								</span>
-							)}</For>
+							<For each={pendingMedia()}>{(item, index) => {
+								const media = item.task;
+								const task = () => mediaProgress()[item.id];
+								/** 状态文案直接顶掉文件名（chip 只有 28px 缩略图，塞不进去） */
+								const label = () => {
+									const current = task();
+									if (!current) return media.name;
+									if (current.stage === 'hash') return `指纹 ${current.percent ?? 0}%`;
+									if (current.stage === 'upload') return `上传 ${current.percent ?? 0}%`;
+									return media.kind === 'audio' ? '读取时长…' : media.kind === 'image' ? '压缩中…' : '转码中…';
+								};
+								return (
+									<span class={styles['attachment-chip']} classList={{ [styles['is-busy']]: !!task() }} title={`${media.name} · 点击预览`}>
+										<button class={styles['attachment-thumb-btn']} title="预览" onclick={() => openMediaPreview(index())}>
+											<Show when={media.kind === 'image'}>
+												<img class={styles['attachment-thumb']} src={item.previewUrl} alt={media.name} />
+											</Show>
+											<Show when={media.kind === 'video'}>
+												<video class={styles['attachment-thumb']} src={item.previewUrl} muted preload="metadata" />
+											</Show>
+											<Show when={media.kind === 'audio'}>
+												<span class={styles['attachment-audio-icon']} aria-hidden="true">♫</span>
+											</Show>
+											{/* 缩略图底部 2px：有百分比按宽度走，转码中跑不确定动画 */}
+											<Show when={task()}>
+												<span class={styles['attachment-progress']}>
+													<span
+														class={styles['attachment-progress-fill']}
+														classList={{ [styles['is-indeterminate']]: task()!.percent === null }}
+														style={task()!.percent === null ? undefined : { width: `${task()!.percent}%` }}
+													/>
+												</span>
+											</Show>
+										</button>
+										<span class={styles['attachment-name']}>{label()}</span>
+										<button
+											class={styles['attachment-remove']}
+											title="移除附件"
+											disabled={sending()}
+											onclick={() => removePendingMedia(index())}
+										>
+											×
+										</button>
+									</span>
+								);
+							}}</For>
 						</div>
 					</Show>
 
@@ -1032,7 +1083,7 @@ export default function ChatView() {
 						<button
 							class={`${styles['ctx-chip']} ${styles['add-media-chip']}`}
 							title="添加图片 / 视频 / 音频，也可以直接拖进窗口"
-							disabled={isGenerating() || uploading()}
+							disabled={isGenerating() || sending()}
 							onclick={pickMedia}
 						>
 							<span class={styles['ctx-chip-text']}>➕</span>
@@ -1134,11 +1185,14 @@ export default function ChatView() {
 						<Show when={!isGenerating()}>
 							<button
 								class={styles['input-send-btn']}
-								title="发送"
+								classList={{ [styles['is-busy']]: sending() }}
+								title={sending() ? '正在准备媒体…' : '发送'}
 								onclick={() => void handleSend()}
-								disabled={uploading() || (!inputText().trim() && !pendingMedia().length)}
+								disabled={sending() || (!inputText().trim() && !pendingMedia().length)}
 							>
-								<SendIcon />
+								<Show when={sending()} fallback={<SendIcon />}>
+									<span class={styles['send-spinner']} />
+								</Show>
 							</button>
 						</Show>
 						<Show when={isGenerating()}>

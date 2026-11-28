@@ -287,6 +287,17 @@ export const DEFAULT_MEDIA_SETTINGS: MediaSettings = {
 	videoQuality: 'normal',
 };
 
+/**
+ * 单个媒体的原始字节上限。
+ * ⭐ 前端选完文件立刻拦一次（省掉「算完指纹、传到一半才被拒」的无效读盘 / 传输），
+ *    Service 收字节时再按同一张表判一次（前端不可信）。
+ */
+export const MEDIA_MAX_BYTES: Record<'image' | 'video' | 'audio', number> = {
+	image: 20 * 1000 * 1000,	// 单张图片：超过就拒，避免一次上传把会话目录撑爆
+	video: 500 * 1000 * 1000,	// 视频：转码后再存，原始文件只是换档位时的素材
+	audio: 100 * 1000 * 1000,	// 音频：原样存，10 分钟 44.1kHz 立体声 WAV 约 100MB
+};
+
 /** 设置页 / Msgbox 共用的档位文案（数值与 service/media.ts 的档位表一一对应） */
 export const IMAGE_QUALITY_OPTIONS: { value: ImageQuality; label: string; desc: string }[] = [
 	{ value: 'low', label: '低清', desc: '四分之一宽高 · 长边 ≤ 512 · 预估 300 token' },
@@ -368,6 +379,11 @@ export interface MediaPrepareResult {
 	error?: string;
 	needUpload?: boolean;
 	cached?: boolean;
+	/**
+	 * `'received'` = 这条结果来自「仅收字节」的 upload（raw 已落盘，产物还没生成）。
+	 * 前端看到它就把状态切到「转码中」，再调一次 prepare 拿最终引用。
+	 */
+	stage?: 'received';
 	attachment?: LlmAttachmentRef;
 }
 

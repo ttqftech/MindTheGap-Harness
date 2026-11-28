@@ -13,7 +13,7 @@ import { state, actions } from '@mainview/stores';
 import type { ModelProvider } from '@mainview/stores';
 import type { AudioApi, ModelProviderModel, VideoCodec } from '@shared/agent';
 import { AUDIO_API_OPTIONS, DEFAULT_THINKING_PARAM, VIDEO_CODEC_OPTIONS } from '@shared/agent';
-import { confirmMsgbox, alertMsgbox } from '@mainview/bridges/ffboxBridge';
+import { confirmMsgbox, alertMsgbox, showMsgbox } from '@mainview/bridges/ffboxBridge';
 import { testProviderModel } from '@mainview/bridges/agentBridge';
 import { XIcon, radioValue, PageHeader, TableAction, ExpandRow } from './SettingsCommon';
 import common from './SettingsCommon.module.css';
@@ -277,7 +277,7 @@ function ModelRow(props: {
 									if (value === 'h266') {
 										// 组件内部已经把 value 改成 h266，先弹回去再提示，别让它停在选中态
 										(e.currentTarget as unknown as { value: string }).value = props.model.videoCodec ?? 'h264';
-										void alertMsgbox('才不让你选呢', '相信我，选这项会浪费你的时间，不可以选～');
+										showMsgbox({ title: '相信我，选这项会浪费你的时间，不可以选', content: '哥哥不会拿大家的时间开玩笑的～', buttons: [{ text: '喔喔好哒，谢谢哥哥', type: 'primary', role: 'confirm' }] });
 										return;
 									}
 									if (value) patch({ videoCodec: value });

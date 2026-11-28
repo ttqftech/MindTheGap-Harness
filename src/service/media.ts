@@ -154,7 +154,7 @@ function scaleFilter(profile: { scale: number; maxEdge: number }): string {
 export async function encodeImage(rawPath: string, outPath: string, quality: Exclude<ImageQuality, 'original'>): Promise<CommandResult> {
 	const vf = scaleFilter(IMAGE_PROFILES[quality]);
 	// -frames:v 1：gif / apng 之类多帧图只取第一帧，避免 image2 输出一串文件
-	return runFfmpeg(['-i', rawPath, '-vf', vf, '-frames:v', '1', '-q:v', '4', '-f', 'image2', outPath]);
+	return runFfmpeg(['-i', rawPath, '-vf', vf, '-frames:v', '1', '-q:v', '2', '-f', 'image2', outPath]);
 }
 
 /** 视频重编码：按档位缩放 + 统一 1fps，产物是 mp4（这份 mp4 本体直接发给模型） */

@@ -192,6 +192,12 @@
 	}
 }
 
+@keyframes send-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
 @media (prefers-reduced-motion: reduce) {
 	.progress-track .progress-bar {
 		width: 100%;
@@ -301,9 +307,15 @@
 				background-color: var(--bg-chip);
 				border: 1px solid var(--border);
 				color: var(--text-secondary);
+				/* 正在算指纹 / 上传 / 转码：只是把边框点亮，不改变尺寸（避免整排 chip 抖动） */
+				&.is-busy {
+					border-color: var(--accent-soft-border);
+					color: var(--text-primary);
+				}
 			}
 			/* 缩略图是「点开预览 / 调清晰度」的按钮，本体仍是 img 或 video */
 			.attachment-thumb-btn {
+				position: relative;
 				display: inline-flex;
 				flex: 0 0 auto;
 				padding: 0;
@@ -312,6 +324,28 @@
 				cursor: pointer;
 				&:hover {
 					outline: 1px solid var(--accent);
+				}
+				/* 缩略图底部 2px 进度：确定百分比按宽度走，转码阶段跑一段不确定动画 */
+				.attachment-progress {
+					position: absolute;
+					right: 0;
+					bottom: 0;
+					left: 0;
+					height: 2px;
+					overflow: hidden;
+					background-color: rgba(0, 0, 0, 0.35);
+					pointer-events: none;
+					.attachment-progress-fill {
+						display: block;
+						width: 0;
+						height: 100%;
+						background-color: var(--accent);
+						transition: width 120ms linear;
+						&.is-indeterminate {
+							width: 40%;
+							animation: progress-slide 1.25s ease-in-out infinite;
+						}
+					}
 				}
 			}
 			.attachment-thumb {
@@ -340,6 +374,10 @@
 				&:hover {
 					color: var(--text-primary);
 					background-color: var(--bg-active);
+				}
+				&:disabled {
+					opacity: 0.35;
+					cursor: not-allowed;
 				}
 			}
 		}
@@ -502,6 +540,20 @@
 				&:disabled {
 					opacity: 0.4;
 					cursor: not-allowed;
+				}
+				/* 发送中的 loading：按钮保持亮着（否则 :disabled 会把转圈压到 0.4 透明） */
+				&.is-busy:disabled {
+					opacity: 1;
+					cursor: progress;
+				}
+				.send-spinner {
+					width: 13px;
+					height: 13px;
+					border: 2px solid transparent;
+					border-top-color: currentColor;
+					border-right-color: currentColor;
+					border-radius: var(--r-full);
+					animation: send-spin 700ms linear infinite;
 				}
 			}
 			.input-stop-btn {

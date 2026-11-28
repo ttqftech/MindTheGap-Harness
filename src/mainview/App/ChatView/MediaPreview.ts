@@ -6,27 +6,24 @@
  * 前端连字节都不用再发一次。所以「看到的 = 模型会收到的」。
  * 音频没有档位，Msgbox 只负责播放原样字节并说明 token 估算。
  *
+ * ⭐ 进度与输入框 chip **同源**：两者共享同一个 `MediaTask`（见 logic/mediaTask.ts），
+ *    上传中点开预览不会重传一份，这里显示的就是 chip 上那段流程的实时阶段。
+ *
  * 内容用 lit-html 写在 `content: () => TemplateResult` 里（msgbox 每次重渲染都会
  * 重新调用这个函数），状态变更后调 `box.requestUpdate()` 刷新。
  */
 
 import { html, type TemplateResult } from 'ffbox-ui';
-import { ensureMedia, getAttachmentUrl, type MediaParams } from '@mainview/bridges/agentBridge';
+import { getAttachmentUrl } from '@mainview/bridges/agentBridge';
 import { showMsgbox } from '@mainview/bridges/ffboxBridge';
-import {
-	IMAGE_QUALITY_OPTIONS, VIDEO_CODEC_OPTIONS, VIDEO_QUALITY_OPTIONS,
-	type ImageQuality, type LlmAttachmentRef, type VideoCodec, type VideoQuality,
-} from '@shared/agent';
+import type { MediaTask, MediaStageState } from '@mainview/logic/mediaTask';
+import { IMAGE_QUALITY_OPTIONS, VIDEO_CODEC_OPTIONS, VIDEO_QUALITY_OPTIONS, type ImageQuality, type LlmAttachmentRef, type VideoQuality } from '@shared/agent';
 
 export interface MediaPreviewOptions {
 	/** 真会话 id；空白会话传 DRAFT_MEDIA_CONVERSATION_ID（产物落在全局媒体缓存里） */
 	conversationId: string;
-	file: File;
-	name: string;
-	kind: 'image' | 'video' | 'audio';
-	hash: string;
-	quality: ImageQuality | VideoQuality;
-	codec: VideoCodec;
+	/** 与输入框 chip 共享的同一个 handle（指纹 / 上传 / 转码都在它身上，进度同源） */
+	task: MediaTask;
 	onApply: (quality: ImageQuality | VideoQuality) => void;
 }
 
@@ -66,10 +63,10 @@ function describeResult(attachment: LlmAttachmentRef | undefined, cached: boolea
 }
 
 export function showMediaPreviewMsgbox(options: MediaPreviewOptions): void {
-	const isAudio = options.kind === 'audio';
+	const isAudio = options.task.kind === 'audio';
 	const state: PreviewState = {
 		phase: 'loading',
-		quality: options.quality,
+		quality: options.task.quality,
 		url: '',
 		info: '',
 		message: '正在准备预览…',
@@ -77,13 +74,24 @@ export function showMediaPreviewMsgbox(options: MediaPreviewOptions): void {
 	let box: ReturnType<typeof showMsgbox> | undefined;
 	const refresh = () => box?.requestUpdate();
 
-	const qualityOptions = options.kind === 'image' ? IMAGE_QUALITY_OPTIONS : VIDEO_QUALITY_OPTIONS;
+	const qualityOptions = isAudio ? [] : options.task.kind === 'image' ? IMAGE_QUALITY_OPTIONS : VIDEO_QUALITY_OPTIONS;
 	const radioItems = qualityOptions.map((option) => ({ value: option.value, caption: option.label }));
 
 	const withCacheBuster = (url: string) => `${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}`;
 
-	/** 向后端要当前档位的真实产物：prepare 判重 → 需要才上传 → 完成才拿到 URL */
+	/** 阶段 → 文案（与 chip 的标签同一个来源，只是这里给足空间说完整话） */
+	const stageText = (stage: MediaStageState): string => {
+		if (stage.stage === 'hash') return `正在计算文件指纹… ${stage.percent ?? 0}%`;
+		if (stage.stage === 'upload') return `正在上传原始文件… ${stage.percent ?? 0}%`;
+		if (stage.stage === 'encode') return isAudio ? '已收到，正在读取音频信息…' : '已收到，正在转码…';
+		if (stage.stage === 'waiting') return '这份媒体正在别处上传，等待它完成…';
+		return stage.error ?? '正在准备预览…';
+	};
+
+	/** 向后端要当前档位的真实产物：prepare 判重 → 需要才上传 → 转码完成才拿到 URL */
+	let loadGeneration = 0;
 	const load = async (quality: ImageQuality | VideoQuality) => {
+		const generation = ++loadGeneration;	// 快速切档时，过气的 load 不许覆盖新档位的状态
 		state.quality = quality;
 		state.phase = 'loading';
 		state.url = '';
@@ -92,15 +100,13 @@ export function showMediaPreviewMsgbox(options: MediaPreviewOptions): void {
 		state.message = isAudio ? '正在接收音频…' : `正在按「${label}」接收并转码…`;
 		refresh();
 
-		const params: MediaParams = {
-			kind: options.kind,
-			hash: options.hash,
-			name: options.name,
-			mime: options.file.type || 'application/octet-stream',
-			quality: isAudio ? 'original' : quality,	// 音频没档位，后端会忽略这个字段
-			codec: options.kind === 'video' ? options.codec : undefined,
-		};
-		const result = await ensureMedia(options.conversationId, params, options.file);
+		const result = await options.task.ensure(options.conversationId, quality, (stage) => {
+			if (generation !== loadGeneration) return;
+			if (stage.stage === 'done') return;	// 收尾事件马上会被 result 处理，别闪一句「正在准备预览…」
+			state.message = stageText(stage);
+			refresh();
+		});
+		if (generation !== loadGeneration) return;
 		if (!result.ok) {
 			state.phase = 'error';
 			state.message = result.error ?? '后端没有返回预览产物';
@@ -129,35 +135,33 @@ export function showMediaPreviewMsgbox(options: MediaPreviewOptions): void {
 
 	const previewArea = (): TemplateResult => {
 		if (state.phase === 'loading') {
-			return html`<div style="width: 460px; height: 300px; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: rgba(127,127,127,0.12); font-size: 13px;">${state.message}</div>`;
+			return html`<div style="width: 67vw; height: calc(60vh - 80px); display: flex; align-items: center; justify-content: center; border-radius: 6px; background: rgba(127,127,127,0.12); font-size: 13px;">${state.message}</div>`;
 		}
 		if (state.phase === 'error') {
 			return html`<div style="width: 460px; min-height: 120px; padding: 16px; box-sizing: border-box; border-radius: 6px; background: rgba(127,127,127,0.12); color: #d9534f; font-size: 13px; line-height: 1.6;">${state.message}</div>`;
 		}
-		if (options.kind === 'image') {
-			return html`<img src=${state.url} alt=${options.name} style="display:block; width: 460px; height: 300px; object-fit: contain; border-radius: 6px; background: rgba(127,127,127,0.12);" />`;
+		if (options.task.kind === 'image') {
+			return html`<img src=${state.url} alt=${options.task.name} style="display:block; width: 67vw; height: calc(60vh - 80px); object-fit: contain; border-radius: 6px; background: rgba(127,127,127,0.12);" />`;
 		}
 		if (isAudio) {
-			return html`<div style="width: 460px; height: 300px; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: rgba(127,127,127,0.12);"><audio src=${state.url} controls style="width: 420px;"></audio></div>`;
+			return html`<div style="width: 67vw; height: 66px; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: rgba(127,127,127,0.12);"><audio src=${state.url} controls style="width: 100%;"></audio></div>`;
 		}
 		// H.265 / AV1 浏览器未必能解码（不是本功能的重点），这里直接播放转码产物本体
-		return html`<video src=${state.url} controls style="display:block; width: 460px; height: 300px; object-fit: contain; border-radius: 6px; background: #000;"></video>`;
+		return html`<video src=${state.url} controls style="display:block; width: 67vw; height: calc(60vh - 80px); object-fit: contain; border-radius: 6px; background: #000;"></video>`;
 	};
 
 	const view = () => html`
-		<div style="text-align: left;">
-			<div style="display: flex; gap: 14px; align-items: flex-start;">
-				<div>${previewArea()}</div>
-				<div style="width: 190px; min-height: 200px; border: 1px solid rgba(127,127,127,0.25); border-radius: 6px; overflow: hidden;">
-					${isAudio
-						? html`<div style="padding: 12px; font-size: 12px; line-height: 1.8; opacity: 0.8;">音频不区分质量档位<br>token 只跟时长走（≈10 token/s）<br>压缩省不了钱，原样字节直接发给模型</div>`
-						: html`<ffbox-radio-list .list=${radioItems} .value=${state.quality} @change=${onQualityChange}></ffbox-radio-list>`}
-				</div>
+		<div>
+			<div>${previewArea()}</div>
+			<div style="width: 100%; display: flex; justify-content: center; margin-top: 12px;">
+				${isAudio
+					? html`<div style="padding: 12px; font-size: 12px; line-height: 1.8; text-align: left; opacity: 0.8;">对于大多数厂商，音频不区分质量档位，token 消耗只与时长相关（≈10 token/s）</div>`
+					: html`<ffbox-radio-list data-direction="row" .list=${radioItems} .value=${state.quality} @change=${onQualityChange}></ffbox-radio-list>`}
 			</div>
-			<div style="max-width: 664px; margin-top: 10px; font-size: 12px; line-height: 1.6; opacity: 0.85;">
+			<div style="margin-top: 10px; font-size: 12px; line-height: 1.6; opacity: 0.85;">
 				${state.info || state.message}
 			</div>
-			<div style="max-width: 664px; margin-top: 4px; font-size: 12px; line-height: 1.6; opacity: 0.6;">
+			<div style="margin-top: 4px; font-size: 12px; line-height: 1.6; opacity: 0.6;">
 				${isAudio ? '不做压缩 / 重编码，预览的就是发给模型的字节' : (qualityOptions.find((option) => option.value === state.quality)?.desc ?? '')}
 			</div>
 		</div>
@@ -176,10 +180,10 @@ export function showMediaPreviewMsgbox(options: MediaPreviewOptions): void {
 		];
 
 	box = showMsgbox({
-		title: `${options.kind === 'image' ? '图片' : options.kind === 'video' ? '视频' : '音频'}预览 · ${options.name}`,
+		title: `${options.task.kind === 'image' ? '图片' : options.task.kind === 'video' ? '视频' : '音频'}预览 · ${options.task.name}`,
 		content: view,
 		buttons,
 	});
 
-	void load(options.quality);
+	void load(options.task.quality);
 }

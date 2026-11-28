@@ -24,7 +24,7 @@ import { deleteUserPlugin, getLoadErrors, listModes, listPlugins, loadAllPlugins
 import { mcpManager } from './mcp/manager';
 import * as background from './background';
 import { settings, conversations, conversationMetas, getConversationCtxById, createConversation, getFolderExtraInfo, snapshot, defaultMcpServers, flushAll } from './storage';
-import { guessMimeByFileName, attachmentPath, prepareMedia, uploadAndEncode } from './attachments';
+import { guessMimeByFileName, attachmentPath, prepareMedia, uploadRaw } from './attachments';
 import { logMsg } from '../shared/utils';
 import { handleSessionUpgrade, closeAllSessionSockets } from './sessionWs';
 
@@ -472,7 +472,7 @@ export function startHttpServer(options: { channel?: string } = {}) {
 					}
 				}
 
-			// 媒体附件（图片 / 视频 / 音频）：prepare 判重 → 缺原始字节才 upload → 编码完成才返回
+			// 媒体附件（图片 / 视频 / 音频）：prepare 判重 → 缺原始字节才 upload（只收字节）→ 再 prepare 转码
 			if (rest === 'media/prepare' && req.method === 'POST') {
 				if (conversationId !== DRAFT_MEDIA_CONVERSATION_ID && !conversations[conversationId]) {
 					sendJson(res, 404, { ok: false, error: '会话不存在' });
@@ -504,7 +504,8 @@ export function startHttpServer(options: { channel?: string } = {}) {
 					quality: (url.searchParams.get('quality') ?? 'normal') as MediaPrepareRequest['quality'],
 					codec: (url.searchParams.get('codec') ?? undefined) as MediaPrepareRequest['codec'],
 				};
-				const result = await uploadAndEncode(conversationId, params, req);
+				// 只收字节，返回 { ok:true, stage:'received' }；转码交给紧随其后的 prepare
+				const result = await uploadRaw(conversationId, params, req);
 				sendJson(res, result.ok ? 200 : 400, result);
 				return;
 			}
