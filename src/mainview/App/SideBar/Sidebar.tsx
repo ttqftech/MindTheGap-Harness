@@ -7,12 +7,12 @@
 
 import { createSignal, createMemo, createEffect, on, For, Show } from 'solid-js';
 import { state, actions, isConversationAlive, isConversationUnread, hasPermission, serviceOriginLabel } from '@mainview/stores';
-import { showMenu, type MenuItem } from '@mainview/bridges/ffboxBridge';
+import { showMenu, alertMsgbox, type MenuItem } from '@mainview/bridges/ffboxBridge';
 import { addFolderViaDialog, newConversation } from '@mainview/logic/appCommands';
 import { disconnect, reconnect } from '@mainview/logic/authController';
 import { useTooltip } from 'ffbox-ui';
 import { folderLabel, getTimeString } from '@shared/utils';
-import type { ConversationSort } from '@mainview/stores';
+import type { ConversationSort, UIConversation } from '@mainview/stores';
 import styles from './Sidebar.module.css';
 
 // ⚠️ 「哪个会话还活着」由后端经 ConversationMeta.runStatus（三态）给，前端按会话自己读，
@@ -239,6 +239,28 @@ export default function Sidebar() {
 		});
 	};
 
+	/** 会话右键菜单：重新生成标题和描述（只按第一句话）+ 删除 */
+	const openConversationMenu = (el: HTMLElement, conv: UIConversation) => {
+		const menu: MenuItem[] = [
+			{
+				type: 'normal',
+				value: 'regenerate-summary',
+				label: '重新生成标题和描述',
+				onClick: () => void actions.regenerateConversationSummary(conv.id).then((ok) => {
+					if (!ok) void alertMsgbox('重新生成失败', '没能拿到模型汇总结果，标题与描述保持原样。');
+				}),
+			},
+			{ type: 'separator' },
+			{ type: 'normal', value: 'delete', label: '删除任务', onClick: () => { void actions.deleteConversation(conv.id); } },
+		];
+		const rect = el.getBoundingClientRect();
+		showMenu({
+			menu,
+			type: 'action',
+			triggerRect: { xMin: rect.left, yMin: rect.top, xMax: rect.right, yMax: rect.bottom },
+		});
+	};
+
 	// 会话按 folderId 分组（createMemo 确保 Solid 追踪 state.conversations 变化）
 	const conversationsByFolder = createMemo(() => {
 		const map = new Map<string, typeof state.conversations>();
@@ -339,7 +361,16 @@ export default function Sidebar() {
 														[styles['is-unread']]: !isConversationAlive(conv) && isConversationUnread(conv.id),
 													}}
 													onclick={() => actions.setActiveConversation(conv.id)}
-													{...useTooltip(`${conv.title}\n创建：${getTimeString(new Date(conv.createdAt), false)}\n更新：${getTimeString(new Date(conv.updatedAt), false)}`, 'tr')}
+													oncontextmenu={(e) => {
+														e.preventDefault();
+														openConversationMenu(e.currentTarget, conv);
+													}}
+													{...useTooltip([
+														conv.title,
+														conv.description || '',
+														`创建：${getTimeString(new Date(conv.createdAt), false)}`,
+														`更新：${getTimeString(new Date(conv.updatedAt), false)}`,
+													].filter(Boolean).join('\n'), 'tr')}
 												>
 													<span class={styles['tree-item-marker']} />
 													<span class={styles['tree-item-title']}>{conv.title}</span>

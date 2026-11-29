@@ -6,7 +6,7 @@
  * 所有 Agent 相关操作（会话、设置、运行、流式）全部走此 bridge。
  */
 
-import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, UserConfig } from '@shared/agent';
+import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UserConfig } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { sha256Hex } from '@shared/sha256';
 
@@ -488,6 +488,22 @@ export async function updateConversation(id: string, patch: Partial<Conversation
 		return true;
 	} catch {
 		return false;
+	}
+}
+
+/**
+ * 首句发出后（或右键「重新生成」）异步汇总会话标题与描述（后端一次独立 LLM 请求）。
+ * ⚠️ 失败不抛错：调用方保留裁剪出来的占位标题即可，标题生不成不该影响已经发出的那一轮 run。
+ */
+export async function summarizeConversationTitle(conversationId: string, params: TitleSummaryRequest = {}): Promise<TitleSummaryResult> {
+	try {
+		return await httpFetch<TitleSummaryResult>(`/api/conversations/${encodeURIComponent(conversationId)}/title`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(params),
+		});
+	} catch (e) {
+		return { ok: false, error: (e as Error)?.message ?? String(e) };
 	}
 }
 

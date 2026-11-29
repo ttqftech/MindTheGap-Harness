@@ -197,6 +197,12 @@ export interface ModeDefinition {
 	 * 某个 Agent 目录下放了 `effortFile` 指定的文件时，**整份替换**这份（不做拼接）。
 	 */
 	effortPrompt?: string;
+	/**
+	 * 会话标题汇总提示词（由加载器填充，见 `架构-插件与模式.md`）。
+	 * 逐级回退：`<modeId>/title.md` → 插件目录 `title.md` → mode.json 的 `titlePrompt`；
+	 * 三处都没有时由 `service/title.ts` 用内置默认文案。改文件后要 `POST /api/plugins/reload`。
+	 */
+	titlePrompt?: string;
 	/** mode.json 的源码文本与绝对路径（设置页直接编辑这份 JSON） */
 	modeJsonText?: string;
 	modeJsonPath?: string;
@@ -793,6 +799,7 @@ export type LlmPurpose =
 	| 'ask_child'		// ask_child 的一次性问答
 	| 'web_rank'		// web_search 内部的相关性打分（工具发起的独立请求）
 	| 'safety_review'	// 工具安全闸门里的 shell 命令审核（工具发起的独立请求）
+	| 'conversation_title'	// 首句之后汇总会话标题的独立请求（不进主循环历史 / 不进 ctx 账本）
 	| 'other';
 
 /** 什么导致了这次请求 */
@@ -954,6 +961,8 @@ export interface ConversationMeta {
 	id: string;
 	folderId: string;
 	title: string;
+	/** 首句经 LLM 汇总出的较长说明（侧边栏悬浮时显示）；老会话没有这个字段 = 没生成过 */
+	description?: string;
 	modeId: string;
 	createdAt: number;
 	updatedAt: number;
@@ -981,6 +990,26 @@ export interface ConversationMeta {
 	 * 老会话没有这个字段 = 用 `settings.chatDefaults` 兜底。
 	 */
 	chatConfig?: ChatConfig;
+}
+
+/**
+ * `POST /api/conversations/:id/title` —— 用首句异步汇总会话标题与描述。
+ * 三个入参都可以不给：后端会按「会话 ctx 的首条 user 消息 / 会话 modeId / 设置里的默认模型」补齐，
+ * 因此右键菜单「重新生成」只要发一个空对象即可。后端只返回短句与描述，**不写盘**：
+ * 前端拿到后走 `applyConversationSummary`（本地 store + PUT 一起更新）。
+ */
+export interface TitleSummaryRequest {
+	text?: string;		// 用户在这个会话里发出的第一句话；缺省时后端从 ctx 里取
+	modeId?: string;	// Composer 当前选中的模式：决定用哪一份标题提示词
+	model?: ModelConfig;	// 用户当前选中的模型配置（与 /api/agent/run 同一份，含 apiKey）
+	modelRef?: ModelRef;	// 重新生成时可只给模型引用，由后端用 providers 组装完整配置
+}
+
+export interface TitleSummaryResult {
+	ok: boolean;
+	title?: string;
+	description?: string;
+	error?: string;
 }
 
 /**

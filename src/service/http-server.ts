@@ -10,7 +10,7 @@
 
 import { createReadStream, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, RequestLogLevel, SettingsPatch, SettingsSnapshot, UserConfig } from '@shared/agent';
+import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, RequestLogLevel, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, UserConfig } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DRAFT_MEDIA_CONVERSATION_ID, IMAGE_QUALITY_VALUES, VIDEO_QUALITY_VALUES } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import * as agentRunner from './runner';
@@ -18,6 +18,7 @@ import * as auth from './auth';
 import { getBuiltinToolNames } from './tools';
 import { normalizeSafety } from './safety';
 import { setMockResolver, testModelConnectivity } from './llm/model';
+import { summarizeConversationTitle } from './title';
 import { ensureMockServer, MOCK_SCENARIOS, setMockScenario } from './llm/mock';
 import { clearRequests, readRequest, readRequests, setRequestLogOptions } from './llm/requestLog';
 import { deleteUserPlugin, getLoadErrors, listModes, listPlugins, loadAllPlugins, resolveUserPluginsDir, saveModeJson } from './plugins/loader';
@@ -419,6 +420,25 @@ export function startHttpServer(options: { channel?: string } = {}) {
 			if (convSub) {
 				const conversationId = decodeURIComponent(convSub[1]);
 				const rest = convSub[2];
+
+				// 会话标题 / 描述汇总：首句发出后的一次独立 LLM 调用。只返回结果、不写盘，
+				// 写盘与 UI 更新统一交给前端的 applyConversationSummary（避免后端写了、前端没收到）。
+				if (rest === 'title' && req.method === 'POST') {
+					if (!conversations[conversationId]) {
+						sendJson(res, 404, { ok: false, error: '会话不存在' });
+						return;
+					}
+					const body = await readBody(req);
+					let params: TitleSummaryRequest = {};
+					try { params = JSON.parse(body || '{}') as TitleSummaryRequest; } catch {
+						sendJson(res, 400, { ok: false, error: '请求体不是合法 JSON' });
+						return;
+					}
+					// 三个入参都可省：title.ts 会从会话 ctx / 设置里补齐（右键菜单「重新生成」只发 {}）
+					const result = await summarizeConversationTitle(conversationId, params);
+					sendJson(res, 200, result);
+					return;
+				}
 
 				// 待办清单
 				if (rest === 'todolist') {

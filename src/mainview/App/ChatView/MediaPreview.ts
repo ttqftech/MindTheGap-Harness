@@ -102,7 +102,7 @@ export function showMediaPreviewMsgbox(options: MediaPreviewOptions): void {
 
 		const result = await options.task.ensure(options.conversationId, quality, (stage) => {
 			if (generation !== loadGeneration) return;
-			if (stage.stage === 'done') return;	// 收尾事件马上会被 result 处理，别闪一句「正在准备预览…」
+			if (stage.stage === 'idle') return;	// 收尾事件马上会被 result 处理，别闪一句「正在准备预览…」
 			state.message = stageText(stage);
 			refresh();
 		});

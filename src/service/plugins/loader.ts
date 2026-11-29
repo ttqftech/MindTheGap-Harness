@@ -27,6 +27,8 @@ import { collectParamRefs, knownParamNames } from '@shared/modeParams';
 const REFLECTION_FILE = 'reflection.md';
 /** 强度指令的文件名（只认模式级：强度是模式维度的旋钮，不是某个角色的） */
 const EFFORT_FILE = 'effort.md';
+/** 会话标题汇总提示词的文件名：模式目录放一份就只覆盖该模式，插件目录那份是全插件默认 */
+const TITLE_FILE = 'title.md';
 
 // #region 类型
 
@@ -338,6 +340,9 @@ function loadModeDefinition(pluginDir: string, plugin: PluginManifest, modeId: s
 	const modeReflection = findReflectionPrompt({ modeDir });
 	// 模式级强度指令（拼在请求尾部，不进 system prompt —— 见 ModeDefinition.effortPrompt 的说明）
 	const effortPrompt = readText(join(modeDir, EFFORT_FILE)) ?? '';
+	// 会话标题汇总提示词：模式专属文件 > 插件级文件 > mode.json 里的 titlePrompt（配置里直接写也行）。
+	// 三处都没有就留空，由 service/title.ts 用内置默认文案兜底。
+	const titlePrompt = readText(join(modeDir, TITLE_FILE)) ?? readText(join(pluginDir, TITLE_FILE)) ?? raw.titlePrompt ?? '';
 
 	// 模式参数：默认变量表 + Composer 下方的动态表单（用户选择覆盖默认值，见 shared/modeParams.ts）
 	const params = normalizeParams(raw.params, errors, { pluginId: plugin.id, modeId: id });
@@ -360,6 +365,7 @@ function loadModeDefinition(pluginDir: string, plugin: PluginManifest, modeId: s
 		reflectionPrompt: modeReflection?.text,
 		reflectionPromptPath: modeReflection?.path,
 		effortPrompt,
+		titlePrompt,
 		modeJsonText: readText(modeJsonPath) ?? '',
 		modeJsonPath,
 		pluginId: plugin.id,

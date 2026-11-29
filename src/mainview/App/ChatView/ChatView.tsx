@@ -796,6 +796,9 @@ export default function ChatView() {
 		setSending(true);
 		try {
 			let conv = getActiveConversation();
+			// 首句：先摆一个裁剪出来的占位标题，随后异步让 LLM 汇总成短句再改名（见下面的独立调用）
+			const isFirstMessage = !conv?.agentCtx;
+			const placeholderTitle = text.slice(0, 20) || (hasVideos ? '视频任务' : hasImages ? '图片任务' : hasAudios ? '音频任务' : '新会话');
 			if (!conv) {
 				// ⚠️ 会话**到这一刻才真的存在**：空白态期间选的目录（`state.draftFolder`）也是在这里才加进列表 / 写回后端 —— 点了「新建会话」但一个字没发，后端和侧边栏都不会有痕迹。
 				const draft = appState.draftFolder;
@@ -804,13 +807,30 @@ export default function ChatView() {
 					const folder = appState.folders.find((f) => sameFolderPath(f.id, draft.id)) ?? actions.addFolder(draft.id);
 					folderId = folder?.id ?? draft.id;
 				}
-				conv = await actions.createConversation(folderId, text.slice(0, 20) || (hasVideos ? '视频任务' : hasImages ? '图片任务' : hasAudios ? '音频任务' : '新会话'));
+				conv = await actions.createConversation(folderId, placeholderTitle);
 				if (!conv) return;
-			} else if (!conv.agentCtx) {
-				// 会话还没有跑过 → 用首句当标题（旧逻辑用 messages 为空判断，现在等价于「没有 ctx」）
-				await actions.renameConversation(conv.id, text.slice(0, 30) || (hasVideos ? '视频任务' : hasImages ? '图片任务' : hasAudios ? '音频任务' : '新会话'));
+			} else if (isFirstMessage) {
+				// 会话还没有跑过 → 用首句当占位标题（旧逻辑用 messages 为空判断，现在等价于「没有 ctx」）
+				await actions.renameConversation(conv.id, placeholderTitle);
 			}
 			const convId = conv.id;
+
+			// 标题 / 描述汇总是一次**独立 LLM 调用**：不 await，发送流程照常起跑，拿到结果后再更新会话元信息。
+			// 失败 / 超时一律留着占位标题，绝不影响已经发出的那一轮 run；纯媒体任务没有「第一句话」，也跳过。
+			// mock 开着时后端会把请求转给内置假模型（吐不出标题），同样留占位。
+			if (isFirstMessage && text.trim() && !appState.mock.enabled) {
+				void agentBridge.summarizeConversationTitle(convId, {
+					text,
+					modeId: appState.chatConfig.modeId,
+					model: modelConfig,
+				}).then((result) => {
+					if (!result.ok || !result.title) return;
+					// 异步回来的这段时间里用户可能已经手动改过名，别把它盖掉
+					const current = appState.conversations.find((item) => item.id === convId);
+					if (!current || current.title !== placeholderTitle) return;
+					void actions.applyConversationSummary(convId, result.title, result.description ?? '');
+				});
+			}
 
 			// 会话所属的文件夹就是它的工作目录：「本地」没有 path，等于不传，
 			// 由后端回退到 process.cwd()。文件夹改过之后，下一轮 run 自动用新目录。

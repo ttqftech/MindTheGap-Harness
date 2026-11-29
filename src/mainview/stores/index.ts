@@ -668,6 +668,7 @@ export const actions = {
 				id: conv.id,
 				folderId: conv.folderId,
 				title: conv.title,
+				description: conv.description,
 				modeId: conv.modeId,
 				createdAt: conv.createdAt,
 				updatedAt: conv.updatedAt,
@@ -702,6 +703,34 @@ export const actions = {
 			}),
 		);
 		await agentBridge.updateConversation(id, { title });
+	},
+	/** 首句 LLM 汇总结果：标题 + 描述一起写回本地 store 与后端（描述只影响侧边栏悬浮卡片） */
+	async applyConversationSummary(id: string, title: string, description: string) {
+		setState(
+			'conversations',
+			produce((list) => {
+				const conversation = list.find((c) => c.id === id);
+				if (conversation) {
+					conversation.title = title;
+					conversation.description = description;
+					conversation.updatedAt = Date.now();
+				}
+			}),
+		);
+		await agentBridge.updateConversation(id, { title, description });
+	},
+	/**
+	 * 侧边栏右键「重新生成标题和描述」：**只按用户第一句话**。
+	 * 文本 / 模式 / 模型都交给后端从会话 ctx 与设置里补齐，这里只带上当前选中的模型引用。
+	 */
+	async regenerateConversationSummary(id: string): Promise<boolean> {
+		if (state.mock.enabled) return false;	// mock 的假模型吐不出可用的汇总
+		const result = await agentBridge.summarizeConversationTitle(id, {
+			modelRef: state.chatConfig.standardModel ?? undefined,
+		});
+		if (!result.ok || !result.title) return false;
+		await actions.applyConversationSummary(id, result.title, result.description ?? '');
+		return true;
 	},
 	async setConversationFolder(id: string, folderId: string) {
 		setState(
