@@ -193,6 +193,27 @@
 				&.is-waiting {
 					animation: marker-waiting 2s steps(1, end) infinite;
 				}
+				/* 子会话标记（平铺 + 标记）：父会话委托出来的任务，标题前一个小 ↳，点它跳到父会话 */
+				.tree-item-child {
+					width: 16px;
+					height: 16px;
+					display: inline-flex;
+					justify-content: center;
+					align-items: center;
+					flex-shrink: 0;
+					margin-right: -4px;
+					border-radius: var(--r-sm);
+					font-size: var(--fs-xxxs);
+					color: var(--text-tip);
+					transition: color var(--dur-fast);
+					&:hover:not(:disabled) {
+						background-color: var(--bg-hover);
+					}
+					&:disabled {
+						color: var(--text-disabled);
+						cursor: default;
+					}
+				}
 				.tree-item-title {
 					flex: 1;
 					min-width: 0;

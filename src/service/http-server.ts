@@ -14,6 +14,7 @@ import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, A
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DRAFT_MEDIA_CONVERSATION_ID, IMAGE_QUALITY_VALUES, VIDEO_QUALITY_VALUES } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import * as agentRunner from './runner';
+import * as runManager from './runManager';
 import * as auth from './auth';
 import { getBuiltinToolNames } from './tools';
 import { normalizeSafety } from './safety';
@@ -36,8 +37,6 @@ export const HTTP_PORT = Number(process.env.MTG_HTTP_PORT) || 18999;
 const SERVICE_STARTED_AT = new Date().toISOString();
 
 const sseClients = new Map<string, Set<ServerResponse>>();
-
-const activeRunners = new Map<string, agentRunner.AgentRunner>();	// conversationId → runner
 
 /** 上次插件加载结果里「被用户插件覆盖」的 mode id */
 let overriddenModeIds: string[] = [];
@@ -102,6 +101,9 @@ export function broadcastAgentStream(conversationId: string, event: AgentStreamE
 	}
 }
 
+// Runner 注册表住在 runManager（跨会话编排需要它），SSE 广播从这边注入
+runManager.initRunManager({ broadcast: broadcastAgentStream });
+
 // #region 插件 / 模式
 
 /** 重新加载插件并把 requestLog 配置同步给 llm 层 */
@@ -147,64 +149,6 @@ function toModeSummary(mode: ModeDefinition): ModeSummary {
 /** 聚合所有插件 → ModeSummary[] */
 function buildModeSummaries(): ModeSummary[] {
 	return listModes().map((mode) => toModeSummary(mode));
-}
-
-// #endregion
-
-// #region Agent 运行
-
-async function handleAgentRun(params: AgentRunRequest) {
-	const { conversationId } = params;
-
-	const existing = activeRunners.get(conversationId);
-	// ⚠️ 判据是「run 还活着」（running 或 waiting），不是「正在产出」：用户给**同一个会话**再发一条消息时，即使上一轮还挂在 ask_user 上等回答，也要先停掉旧的那轮。
-	if (existing && existing.runStatus() !== 'stopped') {
-		existing.cancel();
-		activeRunners.delete(conversationId);
-	}
-
-	const { runner, error } = agentRunner.createRunner(params, {
-		onStream: (event) => broadcastAgentStream(conversationId, event),
-	});
-	if (!runner) {
-		broadcastAgentStream(conversationId, { type: 'error', timestamp: Date.now(), message: error ?? 'Agent 启动失败' });
-		broadcastAgentStream(conversationId, { type: 'done', timestamp: Date.now(), summary: '' });
-		return { ok: false, error };
-	}
-
-	activeRunners.set(conversationId, runner);
-
-	runner
-		.run(params.userMessage, params.attachments)
-		.then(() => runner.waitDone())
-		.then(() => {
-			if (activeRunners.get(conversationId) === runner) activeRunners.delete(conversationId);
-		})
-		.catch((err) => {
-			activeRunners.delete(conversationId);
-			console.error(`[Agent] Runner ${conversationId} error:`, err);
-			broadcastAgentStream(conversationId, { type: 'error', timestamp: Date.now(), message: err?.message ?? String(err) });
-		});
-
-	return { ok: true, conversationId };
-}
-
-function handleAgentCancel(conversationId: string) {
-	const runner = activeRunners.get(conversationId);
-	if (!runner) {
-		return { ok: false, error: `No running agent for conversation ${conversationId}` };
-	}
-	runner.cancel();
-	activeRunners.delete(conversationId);
-	return { ok: true };
-}
-
-async function handleAgentAnswer(params: AgentAnswerRequest) {
-	const runner = activeRunners.get(params.conversationId);
-	if (!runner) {
-		return { ok: false, error: `会话 ${params.conversationId} 当前没有正在运行的 Agent` };
-	}
-	return runner.answerToolCall(params.toolCallId, params.result);
 }
 
 // #endregion
@@ -359,7 +303,7 @@ export function startHttpServer(options: { channel?: string } = {}) {
 			if (req.method === 'POST' && path === '/api/agent/run') {
 				const body = await readBody(req);
 				const params = JSON.parse(body || '{}') as AgentRunRequest;
-				const result = await handleAgentRun(params);
+				const result = runManager.startRun(params);
 				sendJson(res, 200, result);
 				return;
 			}
@@ -367,7 +311,7 @@ export function startHttpServer(options: { channel?: string } = {}) {
 			if (req.method === 'POST' && path === '/api/agent/cancel') {
 				const body = await readBody(req);
 				const { conversationId } = JSON.parse(body || '{}');
-				sendJson(res, 200, handleAgentCancel(conversationId));
+				sendJson(res, 200, runManager.cancelRun(conversationId));
 				return;
 			}
 
@@ -375,7 +319,13 @@ export function startHttpServer(options: { channel?: string } = {}) {
 			if (req.method === 'POST' && path === '/api/agent/answer') {
 				const body = await readBody(req);
 				const params = JSON.parse(body || '{}') as AgentAnswerRequest;
-				sendJson(res, 200, await handleAgentAnswer(params));
+				const runner = runManager.getRunner(params.conversationId);
+				if (!runner) {
+					sendJson(res, 200, { ok: false, error: `会话 ${params.conversationId} 当前没有正在运行的 Agent` });
+					return;
+				}
+				const result = runner.answerToolCall(params.toolCallId, params.result);
+				sendJson(res, 200, result);
 				return;
 			}
 
@@ -589,15 +539,14 @@ export function startHttpServer(options: { channel?: string } = {}) {
 			// #region 会话管理
 
 			if (req.method === 'GET' && path === '/api/conversations') {
-			// ⚠️ `runStatus` 是**运行态**（后端 activeRunners 里有没有这个会话 + 根实例 status），
-			//   不落盘、不进 ctx，所以每次列表请求都现算一次 —— 成本就是遍历 activeRunners（通常 0~1 个）。
+			// ⚠️ `runStatus` 是**运行态**（runManager 注册表里有没有这个会话 + 根实例 status），
+			//   不落盘、不进 ctx，所以每次列表请求都现算一次 —— 成本就是遍历活着的 runner（通常 0~1 个）。
 			// ⚠️ 三态：running / waiting 都算「活着」（侧边栏要点亮），stopped / undefined 不亮。
-			const aliveIds = new Set<string>();
-			for (const [id, runner] of activeRunners) if (runner.runStatus() !== 'stopped') aliveIds.add(id);
+			const alive = new Map(runManager.aliveRunners().map(({ id, runner }) => [id, runner.runStatus()]));
 				sendJson(res, 200, {
 					conversations: conversationMetas().map((meta) => ({
 						...meta,
-						runStatus: aliveIds.has(meta.id) ? (activeRunners.get(meta.id)!.runStatus()) : undefined,
+						runStatus: alive.get(meta.id),
 					})),
 				});
 				return;
@@ -621,8 +570,11 @@ export function startHttpServer(options: { channel?: string } = {}) {
 
 			if (req.method === 'DELETE' && path.startsWith('/api/conversations/')) {
 				const id = decodeURIComponent(path.slice('/api/conversations/'.length));
-				activeRunners.get(id)?.cancel();
-				activeRunners.delete(id);
+				// 级联停掉子会话的 run；子会话本身是独立会话，记录保留（侧边栏仍可见）
+				runManager.cancelRun(id);
+				// 若本会话是某父会话委托出去的子会话，赶在删除前把终态回填给父实例，
+				// 否则 cancel 的微任务通知落在删除之后读不到本会话，父实例会永远等下去。
+				runManager.notifyParentOfTerminal(id);
 				// 会话没了，它的后台进程也不能留
 				background.forgetConversation(id);
 				delete conversations[id];
@@ -773,12 +725,10 @@ export function startHttpServer(options: { channel?: string } = {}) {
 			if (req.method === 'PUT' && path === '/api/settings/mock') {
 				// 运行期间禁止切换：它改的是「下一次 LLM 请求走谁」，中途改会让同一个 run 混入两种响应。
 				// 前端也会把开关禁用，这里是兜底（headless 调用同样受保护）。
-				for (const runner of activeRunners.values()) {
-					// running 或 waiting 都算「有 run 在飞」：ask_user 挂起时也禁止切换，否则同一个 run 会混入两种响应。
-					if (runner.runStatus() !== 'stopped') {
-						sendJson(res, 409, { ok: false, error: 'Agent 正在运行，等它结束再切换 mock' });
-						return;
-					}
+				// running 或 waiting 都算「有 run 在飞」：ask_user 挂起时也禁止切换，否则同一个 run 会混入两种响应。
+				if (runManager.hasAliveRuns()) {
+					sendJson(res, 409, { ok: false, error: 'Agent 正在运行，等它结束再切换 mock' });
+					return;
 				}
 				const body = await readBody(req);
 				const params = JSON.parse(body || '{}') as { enabled?: boolean; scenario?: string };
@@ -987,14 +937,14 @@ export function startHttpServer(options: { channel?: string } = {}) {
  * 独立入口 `src/service/index.ts` 的 SIGINT/SIGTERM/父进程死亡（兜底）。
  *
  * 顺序有讲究：
- *   ① cancelAllRunners —— 先停会话，runner 收尾会写 ctx
+ *   ① runManager.cancelAllRunners —— 先停会话，runner 收尾会写 ctx
  *   ② stopHttpServer  —— 再关监听：让「重启后的新主进程」探活时立刻失败而不是 adopt 到将死服务
  *   ③ flushAll        —— 补落 storage 700ms 防抖窗内的待写（硬杀会丢）
  *   ④ mcpManager.stopAll —— 收托管进程（HTTP 传输的 MCP 不会随 stdin 关闭自杀，会成孤儿占端口）
  */
 export function gracefulShutdown(reason: string) {
 	logMsg(`[HttpServer] 优雅停机（${reason}）`);
-	cancelAllRunners();
+	runManager.cancelAllRunners();
 	stopHttpServer();
 	flushAll();
 	try {
@@ -1010,25 +960,6 @@ export function gracefulShutdown(reason: string) {
 	}
 	// 给 close 回调（日志）一点时间，之后无论如何强制退
 	setTimeout(() => process.exit(0), 150).unref();
-}
-
-/**
- * 掐掉所有还在飞的 run（含挂在 ask_user 上的），返回被掐掉的个数。
- * ⚠️ 只 cancel 不 await：退场不等 LLM 收尾，runner 内部有自己的 abort 与收尾流程。
- */
-export function cancelAllRunners(): number {
-	let n = 0;
-	for (const [id, runner] of activeRunners) {
-		try {
-			runner.cancel();
-			n++;
-		} catch (e) {
-			logMsg(`[HttpServer] 取消会话 ${id} 失败: ${(e as Error).message}`);
-		}
-	}
-	activeRunners.clear();
-	if (n > 0) logMsg(`[HttpServer] 已停止 ${n} 个进行中的会话`);
-	return n;
 }
 
 /** 关掉 HTTP 端口监听（SSE 长连接随之断开） */

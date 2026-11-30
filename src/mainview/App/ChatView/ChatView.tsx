@@ -16,7 +16,7 @@ import { FFBoxPopup, type MenuItem } from 'ffbox-ui';
 import type { Folder, ImageQuality, LlmAttachmentRef, MediaPrepareRequest, ModelConfig, ModeParamControl, ParamValue, VideoCodec, VideoQuality } from '@shared/agent';
 import { DEFAULT_THINKING_PARAM, DRAFT_MEDIA_CONVERSATION_ID, MEDIA_MAX_BYTES } from '@shared/agent';
 import { findOption, resolveModeParams, sameParamValue } from '@shared/modeParams';
-import { state as appState, actions, getActiveConversation, getProviderById, loadConversationCtx, refreshConversationMeta, getOverlay, getRunError, getStreamTick } from '@mainview/stores';
+import { state as appState, actions, getActiveConversation, getProviderById, loadConversationCtx, refreshConversationMeta, getOverlay, getRunError, getStreamTick, resolveConversationCtx } from '@mainview/stores';
 import { diffRenderTree, foldCtxToRenderTree, mergeOverlayCtx } from '@mainview/logic/projection';
 import type { RenderAgentNode } from '@mainview/logic/projection';
 import { collectContextUsage } from '@mainview/logic/contextUsage';
@@ -137,7 +137,9 @@ export default function ChatView() {
 		return mergeOverlayCtx(conversation?.agentCtx, overlayForActive);
 	});
 	const renderTree = createMemo(() => {
-		const newTree = foldCtxToRenderTree(mergedCtx());
+		// 子 Agent = 独立会话：投影按 childConversationId 经 resolveConversationCtx 下钻，
+		// 子会话的 ctx / 在飞 overlay 在这个 memo 的跟踪作用域里被读取，它们的增量会推动这里重算
+		const newTree = foldCtxToRenderTree(mergedCtx(), resolveConversationCtx);
 		const result = ENABLE_RENDER_TREE_DIFF ? diffRenderTree(prevTree, newTree) : newTree;
 		prevTree = result;
 		return result;
@@ -169,7 +171,7 @@ export default function ChatView() {
 	 * 再加上那次调用之后新追加的消息；`≈` 只看本轮是否还在生成（见 `logic/contextUsage.ts`）。
 	 */
 	const contextUsage = createMemo(() =>
-		collectContextUsage(mergedCtx(), (modelId) => contextLimitOfModel(modelId), isGenerating()),
+		collectContextUsage(mergedCtx(), (modelId) => contextLimitOfModel(modelId), isGenerating(), resolveConversationCtx),
 	);
 	/** 发送按钮左侧那颗小 chip 只显示根 Agent 的占比，明细放在悬停面板里 */
 	const rootContextUsage = createMemo(() => contextUsage()[0]);
@@ -797,7 +799,8 @@ export default function ChatView() {
 		try {
 			let conv = getActiveConversation();
 			// 首句：先摆一个裁剪出来的占位标题，随后异步让 LLM 汇总成短句再改名（见下面的独立调用）
-			const isFirstMessage = !conv?.agentCtx;
+			// ⚠️ 子会话排除在外：它的标题是父 Agent 委托时起的，用户直接进来发言也不改 ——「ctx 还没拉回来就抢发」的窗口里 agentCtx 也是空，不能凭它误判成首句把委托标题盖掉。
+			const isFirstMessage = !conv?.agentCtx && !conv?.parentConversationId;
 			const placeholderTitle = text.slice(0, 20) || (hasVideos ? '视频任务' : hasImages ? '图片任务' : hasAudios ? '音频任务' : '新会话');
 			if (!conv) {
 				// ⚠️ 会话**到这一刻才真的存在**：空白态期间选的目录（`state.draftFolder`）也是在这里才加进列表 / 写回后端 —— 点了「新建会话」但一个字没发，后端和侧边栏都不会有痕迹。

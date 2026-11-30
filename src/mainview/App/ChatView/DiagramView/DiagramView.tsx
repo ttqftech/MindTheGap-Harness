@@ -8,10 +8,10 @@
    渲染：每行一个 AgentInstance（按 depth 缩进），横向展示该实例的事件序列
    ========================================================================== */
 
-import { For, Show } from "solid-js";
-import { getActiveConversation } from "@mainview/stores";
+import { For, Index, Show } from "solid-js";
+import { getActiveConversation, resolveConversationCtx } from "@mainview/stores";
 import styles from './DiagramView.module.css';
-import type { AgentCtx, AgentEvent, AgentInstance } from "@shared/agent";
+import type { AgentCtx, AgentInstance } from "@shared/agent";
 
 /** 事件类型 → 颜色映射 */
 const EVENT_COLORS: Record<string, string> = {
@@ -46,17 +46,32 @@ const STATUS_CLASS: Record<string, string> = {
 };
 
 function InstanceRow(props: {
+	ctx: AgentCtx;
 	instance: AgentInstance;
-	events: AgentEvent[];
-	allInstances: Record<string, AgentInstance>;
 }) {
 	const instance = () => props.instance;
 	const level = () => props.instance.depth;
+	const events = () => props.ctx.events.filter((e) => e.agentInstanceId === instance().agentInstanceId);
 
-	const children = () =>
-		instance().childAgentInstanceIds
-			.map((id) => props.allInstances[id])
+	// 旧数据：子实例还在本 ctx 里（子 Agent 改 conversation 维度之前跑的会话）
+	const legacyChildren = () =>
+		(instance().childAgentInstanceIds ?? [])
+			.map((id) => props.ctx.agentInstances[id])
 			.filter((x): x is AgentInstance => !!x);
+
+	// 子 Agent = 独立会话：链接记在 ctx.childLinks（只有根实例持有），按会话去重后解析它的 ctx 下钻
+	const conversationChildren = (): AgentCtx[] => {
+		if (instance().agentInstanceId !== props.ctx.rootAgentInstanceId) return [];
+		const seen = new Set<string>();
+		const result: AgentCtx[] = [];
+		for (const link of props.ctx.childLinks ?? []) {
+			if (seen.has(link.childConversationId)) continue;
+			seen.add(link.childConversationId);
+			const childCtx = resolveConversationCtx(link.childConversationId);
+			if (childCtx) result.push(childCtx);
+		}
+		return result;
+	};
 
 	return (
 		<div class={styles['diagram-work-row']}>
@@ -74,7 +89,7 @@ function InstanceRow(props: {
 			</div>
 
 			<div class={styles['diagram-events-row']} style={{ "padding-left": `${level() * 20 + 20}px` }}>
-				<For each={props.events}>
+				<For each={events()}>
 					{(evt) => (
 						<div
 							class={styles['diagram-event']}
@@ -87,15 +102,17 @@ function InstanceRow(props: {
 				</For>
 			</div>
 
-			<For each={children()}>
-				{(child) => (
-					<InstanceRow
-						instance={child}
-						events={props.events.filter((e) => e.agentInstanceId === child.agentInstanceId)}
-						allInstances={props.allInstances}
-					/>
-				)}
+			<For each={legacyChildren()}>
+				{(child) => <InstanceRow ctx={props.ctx} instance={child} />}
 			</For>
+			{/* 子会话的 ctx 在流式期间每次解析都是新引用，用 Index 按位置复用行 */}
+			<Index each={conversationChildren()}>
+				{(childCtx) => (
+					<Show when={childCtx().agentInstances[childCtx().rootAgentInstanceId]}>
+						{(childRoot) => <InstanceRow ctx={childCtx()} instance={childRoot()} />}
+					</Show>
+				)}
+			</Index>
 		</div>
 	);
 }
@@ -141,11 +158,7 @@ export default function DiagramView() {
 				</div>
 
 				<div class={styles['diagram-timeline']}>
-					<InstanceRow
-						instance={rootInstance()!}
-						events={ctx()!.events.filter((e) => e.agentInstanceId === rootInstance()!.agentInstanceId)}
-						allInstances={ctx()!.agentInstances}
-					/>
+					<InstanceRow ctx={ctx()!} instance={rootInstance()!} />
 				</div>
 			</Show>
 		</div>

@@ -15,12 +15,14 @@ registerTool({
 		properties: {
 			agentId: { type: 'string', description: '目标 Agent id（见「你可以委托的 Agent」清单）' },
 			task: { type: 'string', description: '自包含的任务说明：背景 / 范围 / 交付 / 约束' },
+			title: { type: 'string', description: '起一个简短标题（显示在会话列表里，7~18 字左右）' },
 		},
-		required: ['agentId', 'task'],
+		required: ['agentId', 'task', 'title'],
 	},
 	async execute(args, ctx) {
 		const agentId = String(args.agentId ?? '');
 		const task = String(args.task ?? '').trim();
+		const title = String(args.title ?? '').trim();
 		if (!agentId) return { success: false, content: 'agentId 不能为空' };
 		if (!task) return { success: false, content: 'task 不能为空' };
 		const allowed = (ctx.def.delegatable ?? []).filter((id) => ctx.mode.agents[id]);
@@ -30,7 +32,7 @@ registerTool({
 		if (!allowed.includes(agentId)) {
 			return { success: false, content: `当前 Agent 不能委托给 ${agentId}。可用：${allowed.join(', ') || '(无)'}` };
 		}
-		return ctx.delegate(agentId, task);
+		return ctx.delegate(agentId, task, title);
 	},
 });
 
@@ -59,11 +61,11 @@ registerTool({
 	access: 'read',
 	description:
 		'恢复一个被中断 / 挂起的子 Agent，让它接着干。一次调用只恢复一个：' +
-		'从直接子实例里挑「最深的、状态为 pending 或 interrupted」的那个。不要对同一个子 Agent 反复调用。',
+		'从直接子会话里挑「状态为 pending 或 interrupted」的那个。不要对同一个子 Agent 反复调用。',
 	parameters: {
 		type: 'object',
 		properties: {
-			agentInstanceId: { type: 'string', description: '目标子实例 ID（见「尚未完成的子 Agent」清单）' },
+			agentInstanceId: { type: 'string', description: '目标子实例 ID 或子会话 ID（见「尚未完成的子 Agent」清单）' },
 		},
 		required: ['agentInstanceId'],
 	},
@@ -82,7 +84,7 @@ registerTool({
 	parameters: {
 		type: 'object',
 		properties: {
-			agentInstanceId: { type: 'string', description: '目标子实例 ID' },
+			agentInstanceId: { type: 'string', description: '目标子实例 ID 或子会话 ID' },
 			followUp: { type: 'string', description: '补充任务：要它接着做什么' },
 		},
 		required: ['agentInstanceId', 'followUp'],
@@ -100,11 +102,11 @@ registerTool({
 	access: 'read',
 	description:
 		'向某个子 Agent 提问。用固定提示词 + 它除首条 system 外的全部记录，做一次**不携带工具的 LLM 请求**。' +
-		'不会修改目标实例的消息、状态或 ctx。',
+		'不会修改目标子会话的消息、状态或 ctx。',
 	parameters: {
 		type: 'object',
 		properties: {
-			agentInstanceId: { type: 'string', description: '目标子实例 ID' },
+			agentInstanceId: { type: 'string', description: '目标子实例 ID 或子会话 ID' },
 			question: { type: 'string', description: '要问的问题' },
 		},
 		required: ['agentInstanceId', 'question'],

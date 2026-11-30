@@ -541,8 +541,10 @@ export function conversationMetas(): ConversationMeta[] {
 			createdAt: conv.createdAt,
 			updatedAt: conv.updatedAt,
 			extraInfo: getFolderExtraInfo(conv.folderId),
-			// 会话自己的聊天配置随 meta 一起下发：切会话时前端同步读回，不必再发一次请求
-			chatConfig: conv.chatConfig,
+			chatConfig: conv.chatConfig,	// 会话自己的聊天配置随 meta 一起下发：切会话时前端同步读回，不必再发一次请求
+			rootAgentId: conv.rootAgentId,	// 子会话标记：根 Agent / 来源父会话（侧边栏平铺时打「子任务」标记用）
+			parentConversationId: conv.parentConversationId,
+			groupId: conv.groupId,
 		});
 	}
 	return metas.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -561,7 +563,7 @@ function newConversationId(): string {
 }
 
 /** 新建会话（需要生成 id 和默认字段），返回可直接改的代理 */
-export function createConversation(params: { folderId?: string; title?: string; modeId?: string; chatConfig?: ChatConfig } = {}): ServiceConversation {
+export function createConversation(params: { folderId?: string; title?: string; modeId?: string; chatConfig?: ChatConfig; rootAgentId?: string; parentConversationId?: string } = {}): ServiceConversation {
 	let id = newConversationId();
 	while (slots.has(id) || existsSync(conversationDir(id))) {
 		id = newConversationId();
@@ -582,6 +584,9 @@ export function createConversation(params: { folderId?: string; title?: string; 
 		updatedAt: now,
 		chatConfig,
 	};
+	// 子会话才带这两个字段（普通会话不写 undefined 键，保持 ctx.json 干净）
+	if (params.rootAgentId) raw.rootAgentId = params.rootAgentId;
+	if (params.parentConversationId) raw.parentConversationId = params.parentConversationId;
 	ensureConversationDir(id);
 	writeJsonFile(conversationCtxPath(id), raw);
 	return openSlot(raw).proxy;

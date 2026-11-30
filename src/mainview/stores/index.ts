@@ -16,7 +16,7 @@ import * as agentBridge from '@mainview/bridges/agentBridge';
 import type { AgentCtx, ChatConfig, ConversationMeta, ConversationRunStatus, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, VideoQuality } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
-import { createEmptyOverlay, type OverlayCtx } from '@mainview/logic/projection';
+import { createEmptyOverlay, mergeOverlayCtx, type OverlayCtx } from '@mainview/logic/projection';
 import { sameParamValue } from '@shared/modeParams';
 import { setExitThemeId } from '@mainview/App/ExitOverlay';
 import type { ExitThemeId } from '@mainview/App/ExitOverlay/types';
@@ -244,6 +244,17 @@ export function getStreamTick(conversationId: string): number {
 
 export function getTodoList(conversationId: string): string {
 	return todoListState[conversationId] ?? '';
+}
+
+/**
+ * 投影用的会话 ctx 解析器：某会话「已提交 ctx + 在飞 overlay」的合并结果。
+ * 子 Agent 是独立会话，父视图的投影靠它下钻（projection.ts 的 CtxResolver）。
+ * ⚠️ 必须在跟踪作用域里调用：这里读 tick / store，子会话的流式增量才能推动父视图重算。
+ */
+export function resolveConversationCtx(conversationId: string): AgentCtx | null {
+	getStreamTick(conversationId);
+	const conversation = state.conversations.find((c) => c.id === conversationId);
+	return mergeOverlayCtx(conversation?.agentCtx, getOverlay(conversationId));
 }
 
 export const overlayActions = {
@@ -509,6 +520,31 @@ export async function loadConversationCtx(conversationId: string, force = false)
 }
 
 /**
+ * 从后端同步会话列表（只新增 / 更新 meta，**不删除**本地条目）。
+ * 子会话是后端在 delegate 时建的，前端列表里没有 —— 渲染父会话前靠这里把它补进来。
+ * 不删除是为了避开竞态：拉列表的请求落在「新建会话」响应之前时，新会话还不在这份快照里。
+ */
+export async function syncConversationList(): Promise<void> {
+	const list = await agentBridge.getConversations();
+	setState(
+		'conversations',
+		produce((convs) => {
+			for (const meta of list) {
+				const existing = convs.find((c) => c.id === meta.id);
+				if (existing) {
+					// 只覆盖 meta 字段：agentCtx 不在 ConversationMeta 里，不会被这次同步冲掉
+					Object.assign(existing, meta);
+					// runStatus 单独赋一次：stopped 时后端不下发这个键，Object.assign 碰不到旧值（同 refreshConversationMeta）
+					existing.runStatus = meta.runStatus;
+				} else {
+					convs.push({ ...meta });
+				}
+			}
+		}),
+	);
+}
+
+/**
  * 从后端刷新单个会话的元信息（title / updatedAt / folderId 都以后端为权威）。
  *
  * ⚠️ 会话的 `updatedAt` 是**后端字段**（Runner 每步 `persist()` 时刷新）。
@@ -676,6 +712,9 @@ export const actions = {
 				// ⚠️ extraInfo / runStatus 都是后端现算的运行态（不落盘），创建接口的返回值里已经带了
 				extraInfo: conv.extraInfo,
 				runStatus: conv.runStatus,
+				rootAgentId: conv.rootAgentId,
+				parentConversationId: conv.parentConversationId,
+				groupId: conv.groupId,
 			};
 			setState('conversations', (prev) => [uiConv, ...prev]);
 			setState('activeConversationId', conv.id);

@@ -17,6 +17,7 @@ import type { AgentCtx, AgentInstance, AgentInstanceMessage, AgentInstanceStatus
 /** 一个 Agent 实例 = 一个可整块折叠的节点 */
 export interface RenderAgentNode {
 	agentInstanceId: string;
+	conversationId: string;	// 该实例所在的会话（子 Agent = 独立会话；附件 URL / 请求详情 / 回答提问都要按它寻址）
 	agentId: string;
 	agentName: string;
 	depth: number;
@@ -26,6 +27,13 @@ export interface RenderAgentNode {
 	turnRuns: RunUsage[];	// 每一轮发言的消耗，渲染时插在**每一轮的末尾**
 	blocks: RenderBlock[];
 }
+
+/**
+ * 子会话 ctx 的解析器：投影遇到 delegate / resume_* 时按 `childConversationId` 下钻。
+ * 由调用方（ChatView / DiagramView）提供，内部读 store 里该会话的「已提交 ctx + 在飞 overlay」——
+ * 读取发生在投影的跟踪作用域里，子会话的流式增量因此能推动父视图重算。
+ */
+export type CtxResolver = (conversationId: string) => AgentCtx | null | undefined;
 
 /** 一组 token 账（run 统计的分项与合计都用它） */
 export interface UsageBucket {
@@ -251,21 +259,41 @@ function addToTurn(stats: RunUsage, u: UsageEntry): void {
  * ⚠️ 区间沿用**父实例这一轮**的窗口：子实例里更早任务留下的旧条目因此被过滤掉，
  *    被 `resume_*` 唤醒的子实例只有这一轮新产生的条目会算进来。
  */
-function collectChildUsage(ctx: AgentCtx, instance: AgentInstance, w: Window, stats: RunUsage): void {
+function collectChildUsage(ctx: AgentCtx, instance: AgentInstance, w: Window, stats: RunUsage, resolve?: CtxResolver): void {
+	// 旧数据：子实例还在本 ctx 里（子 Agent 改 conversation 维度之前跑的会话）
 	for (const childId of instance.childAgentInstanceIds ?? []) {
 		const child = ctx.agentInstances[childId];
 		if (!child) continue;
-		const before = stats.children.calls;
-		for (const msg of child.messages) {
-			if (!msg.usages?.length || !inWindow(msg, w)) continue;
-			for (const u of msg.usages) {
-				addUsage(stats.children, u);
-				addUsage(stats.total, u);
-			}
-		}
-		if (stats.children.calls > before) stats.childAgents += 1;
-		collectChildUsage(ctx, child, w, stats);
+		collectInstanceUsage(child, w, stats);
+		collectChildUsage(ctx, child, w, stats, resolve);
 	}
+	// 新模型：子 Agent 是独立会话，链接记在 ctx.childLinks（只有根实例持有）。
+	// 同一个子会话可能被多次唤醒（多条 link），按会话去重 —— 消息按时间窗口过滤，不会重复计。
+	if (instance.agentInstanceId !== ctx.rootAgentInstanceId || !resolve) return;
+	const seen = new Set<string>();
+	for (const link of ctx.childLinks ?? []) {
+		if (seen.has(link.childConversationId)) continue;
+		seen.add(link.childConversationId);
+		const childCtx = resolve(link.childConversationId);
+		if (!childCtx) continue;
+		const child = childCtx.agentInstances[link.childAgentInstanceId] ?? childCtx.agentInstances[childCtx.rootAgentInstanceId];
+		if (!child) continue;
+		collectInstanceUsage(child, w, stats);
+		collectChildUsage(childCtx, child, w, stats, resolve);
+	}
+}
+
+/** 单个实例落在窗口内的账计入 children + total；真消耗过 token 才算一个子 Agent */
+function collectInstanceUsage(instance: AgentInstance, w: Window, stats: RunUsage): void {
+	const before = stats.children.calls;
+	for (const msg of instance.messages) {
+		if (!msg.usages?.length || !inWindow(msg, w)) continue;
+		for (const u of msg.usages) {
+			addUsage(stats.children, u);
+			addUsage(stats.total, u);
+		}
+	}
+	if (stats.children.calls > before) stats.childAgents += 1;
 }
 
 function emptyRunUsage(): RunUsage {
@@ -287,7 +315,7 @@ function emptyRunUsage(): RunUsage {
  * 本源实例走**一次遍历**分桶（`user` 消息处开新桶），别写成「每轮扫一遍全部消息」——
  * 长会话里那是「轮数 × 消息数」，流式时每帧都要算。
  */
-function buildTurnRuns(ctx: AgentCtx, instance: AgentInstance): RunUsage[] {
+function buildTurnRuns(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver): RunUsage[] {
 	const runs: RunUsage[] = [];
 	const starts: number[] = [];
 	let turn = -1;
@@ -304,7 +332,7 @@ function buildTurnRuns(ctx: AgentCtx, instance: AgentInstance): RunUsage[] {
 
 	// 子 Agent 的时间窗口由「父实例这一轮」决定，只能逐轮递归
 	for (let k = 0; k < runs.length; k++) {
-		collectChildUsage(ctx, instance, { since: starts[k], until: starts[k + 1] }, runs[k]);
+		collectChildUsage(ctx, instance, { since: starts[k], until: starts[k + 1] }, runs[k], resolve);
 	}
 	return runs;
 }
@@ -337,16 +365,17 @@ function childIdsOf(info: ToolResultInfo | undefined): string[] {
 /**
  * 把整份 ctx 折叠成渲染树。ctx 为空 / 还没有根实例时返回 null。
  * 纯函数：同样的 ctx 一定得到同样的结果；结果**不落盘**、也不需要版本号。
+ * @param resolve 子会话 ctx 解析器（子 Agent = 独立会话，按 childConversationId 下钻）；不传则只渲染本 ctx 内的旧式子实例
  */
-export function foldCtxToRenderTree(ctx: AgentCtx | null | undefined): RenderAgentNode | null {
+export function foldCtxToRenderTree(ctx: AgentCtx | null | undefined, resolve?: CtxResolver): RenderAgentNode | null {
 	if (!ctx?.agentInstances) return null;
 	const root = ctx.agentInstances[ctx.rootAgentInstanceId];
 	if (!root) return null;
-	return buildNode(ctx, root);
+	return buildNode(ctx, root, resolve);
 }
 
 /** 单个实例 → 节点（含递归下钻） */
-function buildNode(ctx: AgentCtx, instance: AgentInstance): RenderAgentNode {
+function buildNode(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver): RenderAgentNode {
 	const entries = instance.messages ?? [];
 
 	// 索引：callId → 工具结果条目
@@ -460,15 +489,24 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance): RenderAgentNode {
 				continue;
 			}
 
-			// 子实例挂载：delegate / resume_* 的子块里嵌它的子节点
+			// 子实例挂载：delegate / resume_* 的子块里嵌它的子节点。
+			// 新模型：子 Agent 是独立会话，按结果里的 childConversationId 解析它的 ctx 下钻；
+			// 旧数据（改造前跑的会话）：子实例还在本 ctx 里，按 childAgentInstanceIds 挂载。
 			let children: RenderAgentNode[] | undefined;
 			if (ORCHESTRATING_TOOLS.includes(toolCall.function.name)) {
 				children = [];
-				for (const childId of childIdsOf(resultInfo)) {
-					const child = ctx.agentInstances[childId];
-					if (!child) continue;
-					claimedChildIds.add(childId);
-					children.push(buildNode(ctx, child));
+				const childConversationId = (resultInfo?.structured as { childConversationId?: string } | undefined)?.childConversationId;
+				const childCtx = childConversationId ? resolve?.(childConversationId) : undefined;
+				if (childCtx) {
+					const child = childCtx.agentInstances[childIdsOf(resultInfo)[0]] ?? childCtx.agentInstances[childCtx.rootAgentInstanceId];
+					if (child) children.push(buildNode(childCtx, child, resolve));
+				} else if (!childConversationId) {
+					for (const childId of childIdsOf(resultInfo)) {
+						const child = ctx.agentInstances[childId];
+						if (!child) continue;
+						claimedChildIds.add(childId);
+						children.push(buildNode(ctx, child, resolve));
+					}
 				}
 			}
 
@@ -502,7 +540,7 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance): RenderAgentNode {
 		if (claimedChildIds.has(childId)) continue;
 		const child = ctx.agentInstances[childId];
 		if (child) {
-			blocks.push({ type: 'agent', key: `${childId}:orphan`, updatedAt: child.lastUpdatedAt ?? child.startedAt, turn: curTurn(), node: buildNode(ctx, child) });
+			blocks.push({ type: 'agent', key: `${childId}:orphan`, updatedAt: child.lastUpdatedAt ?? child.startedAt, turn: curTurn(), node: buildNode(ctx, child, resolve) });
 		}
 	}
 
@@ -513,13 +551,14 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance): RenderAgentNode {
 	const summaries = instance.summaries ?? [];
 	return {
 		agentInstanceId: instance.agentInstanceId,
+		conversationId: instance.conversationId || ctx.conversationId,
 		agentId: instance.agentId,
 		agentName: instance.agentName,
 		depth: instance.depth,
 		status: instance.status,
 		task: instance.task,
 		summary: summaries.length > 0 ? summaries[summaries.length - 1] : undefined,
-		turnRuns: buildTurnRuns(ctx, instance),
+		turnRuns: buildTurnRuns(ctx, instance, resolve),
 		blocks,
 	};
 }
@@ -551,6 +590,7 @@ export function diffRenderTree(oldNode: RenderAgentNode | null, newNode: RenderA
 	if (
 		blocks === oldNode.blocks
 		&& oldNode.agentInstanceId === newNode.agentInstanceId
+		&& oldNode.conversationId === newNode.conversationId
 		&& oldNode.agentId === newNode.agentId
 		&& oldNode.agentName === newNode.agentName
 		&& oldNode.depth === newNode.depth

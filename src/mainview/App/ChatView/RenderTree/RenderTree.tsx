@@ -101,7 +101,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 *    （委托工具 → `.agent-tool-children` → 子节点 → 子块），不拦的话右键子块
 	 *    会一路冒到外层，最后弹出来的是外层那次调用的菜单。
 	 */
-	const openLlmBlockMenu = (e: MouseEvent, block: RenderLlmBlock) => {
+	const openLlmBlockMenu = (e: MouseEvent, block: RenderLlmBlock, convId: string) => {
 		e.preventDefault();
 		e.stopPropagation();
 		/**
@@ -173,7 +173,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 			label: '查看这条 LLM 请求的详细信息…',
 			disabled: !logId,
 			onClick: () => {
-				if (logId) showRequestDetailMsgbox(props.convId, logId, usage?.seq);
+				if (logId) showRequestDetailMsgbox(convId, logId, usage?.seq);
 			},
 		});
 
@@ -205,7 +205,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 * 安全审核也是一次独立的 LLM 调用，但它不是对话里的 LLM 块（它的产物是「放行 / 拦下」，不是消息），logId 藏在工具结果的 `structured.safety` 里，投影时取到 `safetyLogId`。
 	 * 所以挂载点和 LLM 块不同，**弹窗与 logId 用法完全一致**（同一个 `showRequestDetailMsgbox`）。
 	 */
-	const openToolCardMenu = (e: MouseEvent, tool: RenderToolSub) => {
+	const openToolCardMenu = (e: MouseEvent, tool: RenderToolSub, convId: string) => {
 		const safetyLogId = tool.safetyLogId;
 		e.preventDefault();
 		e.stopPropagation();	// 工具卡在 `.block-llm` 内部，不拦就冒泡成「看这次 LLM 调用」的菜单
@@ -233,7 +233,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 			label: safetyLogId ? '查看这次命令的安全审核…' : '（这次调用没有安全审查记录）',
 			disabled: !safetyLogId,
 			onClick: () => {
-				if (safetyLogId) showRequestDetailMsgbox(props.convId, safetyLogId);
+				if (safetyLogId) showRequestDetailMsgbox(convId, safetyLogId);
 			},
 		});
 		showMenu({
@@ -246,7 +246,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 		});
 	};
 
-	const renderToolCard = (tool: () => RenderToolSub, tail: () => boolean) => {
+	const renderToolCard = (tool: () => RenderToolSub, tail: () => boolean, convId: () => string) => {
 		const mcpName = () => parseMcpName(tool().name);
 		const openKey = () => `tool:${tool().callId}`;
 		const isOpen = () => openState.isOpen(openKey(), tail());
@@ -260,7 +260,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 				/* 默认展开与否只取决于「它是不是最后那一组」（见 openState.ts）；用户点过之后固定 */
 				open={isOpen()}
 				onToggle={() => openState.toggle(openKey(), !isOpen())}
-				onContextMenu={(e) => openToolCardMenu(e, tool())}
+				onContextMenu={(e) => openToolCardMenu(e, tool(), convId())}
 				headClass={styles['tool-head']}
 				bodyClass={styles['tool-body']}
 				head={
@@ -354,9 +354,9 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 *    ② 子 Agent 有自己的左边距，使「哪一块是一个完整的子 Agent」从结构上就看得出来
 	 * ⚠️ 子节点列表用 `<Index>`：子 Agent 流式时它的节点对象每帧都是新的，`<For>` 会按引用判定成「换了个人」→ 整棵子树重挂（`.block-llm` 是全新 DOM，:hover 的边条过渡会反复重播）。
 	 */
-	const renderToolGroup = (tool: () => RenderToolSub, tail: () => boolean) => (
+	const renderToolGroup = (tool: () => RenderToolSub, tail: () => boolean, convId: () => string) => (
 		<div class={styles['agent-tool-group']}>
-			{renderToolCard(tool, tail)}
+			{renderToolCard(tool, tail, convId)}
 			<Show when={(tool().children?.length ?? 0) > 0}>
 				<div class={styles['agent-tool-children']}>
 					<Index each={tool().children ?? []}>
@@ -375,7 +375,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 * ⚠️ 与顶层块同理：参数是 accessor、分派用 `<Switch>`，让「同一位置上的内容变了」只更新表达式，
 	 *    不重建元素。用值 + switch 的话流式时每个 chunk 都会换一个新的子块 DOM。
 	 */
-	const renderSubBlock = (sub: () => RenderSubBlock, tail: () => boolean) => (
+	const renderSubBlock = (sub: () => RenderSubBlock, tail: () => boolean, convId: () => string) => (
 		<Switch fallback={null}>
 			{/* 思考过程默认折叠（除非它是最后一组），头部里实时滚出末尾几个字，这样即使折叠着也能看出「模型还在动」 */}
 			<Match when={subTypeEquals(sub, 'reasoning')}>
@@ -453,13 +453,13 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 				{(tool) => (
 					<Show
 						when={tool().ask}
-						fallback={renderToolGroup(tool, tail)}
+						fallback={renderToolGroup(tool, tail, convId)}
 					>
 						{/* ask_user 的工具调用渲染成提问卡片（它的「结果」是用户回答，不是工具输出） */}
 						{(ask) => (
 							<AskUserCard
 								block={ask()}
-								onSubmit={(text) => void answerAskUser(props.convId, tool().callId, text)}
+								onSubmit={(text) => void answerAskUser(convId(), tool().callId, text)}
 							/>
 						)}
 					</Show>
@@ -526,7 +526,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	}
 
 	/** 单个顶层块（`isRoot` 决定用户发言是否渲染成气泡：子 Agent 的任务已在头部显示；`isTail` = 它是全树最后一块） */
-	const renderBlock = (block: () => RenderBlock, isRoot: boolean, isTail: () => boolean) => (
+	const renderBlock = (block: () => RenderBlock, isRoot: boolean, isTail: () => boolean, convId: () => string) => (
 		<Switch fallback={null}>
 			{/* 用户发言：子 Agent 的那条已经在它自己的节点头部显示，不再重复成气泡 */}
 			<Match when={isRoot && blockTypeEquals(block, 'user')}>
@@ -550,12 +550,12 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 												{(img) => (
 													<a
 														class={styles['user-image']}
-														href={getAttachmentUrl(props.convId, img().file)}
+														href={getAttachmentUrl(convId(), img().file)}
 														target="_blank"
 														rel="noreferrer"
 														title={`${img().name} · ${img().mime}`}
 													>
-														<img src={getAttachmentUrl(props.convId, img().file)} alt={img().name} loading="lazy" />
+														<img src={getAttachmentUrl(convId(), img().file)} alt={img().name} loading="lazy" />
 														<span class={styles['user-image-name']}>{img().name}</span>
 													</a>
 												)}
@@ -565,7 +565,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 												{(video) => (
 													<div class={styles['user-video']} title={`${video().name} · ${video().codec}`}>
 														<video
-															src={getAttachmentUrl(props.convId, video().file)}
+															src={getAttachmentUrl(convId(), video().file)}
 															controls
 															preload="metadata"
 														/>
@@ -579,7 +579,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 											<Match when={attachment.kind === 'audio' ? attachment : null}>
 												{(audio) => (
 													<div class={styles['user-audio']} title={`${audio().name} · ${audio().mime}`}>
-														<audio src={getAttachmentUrl(props.convId, audio().file)} controls preload="metadata" />
+														<audio src={getAttachmentUrl(convId(), audio().file)} controls preload="metadata" />
 														<span class={styles['user-audio-name']}>
 															{audioMeta(audio())}
 														</span>
@@ -599,8 +599,8 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 			    「最后一组」= 这块是全树最后一块，它里面的子块因此默认全展开（见 openState.ts） */}
 			<Match when={blockTypeEquals(block, 'llm')}>
 				{(llm) => (
-					<div class={styles['block-llm']} oncontextmenu={(e) => openLlmBlockMenu(e, llm())}>
-						<Index each={llm().subBlocks}>{(sub) => renderSubBlock(sub, isTail)}</Index>
+					<div class={styles['block-llm']} oncontextmenu={(e) => openLlmBlockMenu(e, llm(), convId())}>
+						<Index each={llm().subBlocks}>{(sub) => renderSubBlock(sub, isTail, convId)}</Index>
 						<Show when={llm().usages}>{(usages) => (
 							<>
 								<For each={usages()}>{(usage) => renderUsage(usage)}</For>
@@ -655,7 +655,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 *    `<Index>` 按**位置**给该项一个 signal，值变了只更新读到它的那些表达式 —— 只剩那一段正文节点在动。
 	 *    （代价是「位置」变了 DOM 会被复用：所以分支选择也必须是响应式的，用 `<Switch>` 而不是 switch，否则某个位置上的块换了类型，旧的 DOM 会留在原位。块类型本身通过 messageId 派生的 key 保持稳定。）
 	 */
-	const renderBlocks = (node: () => RenderAgentNode, isRoot: boolean, isTail: () => boolean) => (
+	const renderBlocks = (node: () => RenderAgentNode, isRoot: boolean, isTail: () => boolean, convId: () => string) => (
 		<Index each={node().blocks}>
 			{(block, index) => {
 				/**
@@ -667,7 +667,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 				return (
 					<>
 						<Show when={isRoot && isTurnStart(node(), index)}>{renderAgentHeaderFor(node)}</Show>
-						{renderBlock(block, isRoot, atTail)}
+						{renderBlock(block, isRoot, atTail, convId)}
 						<Show when={isTurnEnd(node(), index)}>
 							{renderRunSummaryFor(() => runOfTurn(node(), block().turn))}
 						</Show>
@@ -678,8 +678,11 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	);
 
 	const renderNode = (currentNode: () => RenderAgentNode, isRoot: boolean, isTail: () => boolean) => {
+		// 附件 URL / 请求详情 / 回答提问都按**节点自己的会话**寻址（子 Agent = 独立会话）。
+		// ⚠️ 必须是 accessor：根节点跨会话常驻，捕获字符串会把首次挂载时的会话 id 钉死（同 props.convId 的教训）
+		const convId = () => currentNode().conversationId || props.convId;
 		if (isRoot) {
-			return <div class={styles['agent-reply']}>{renderBlocks(currentNode, true, isTail)}</div>;
+			return <div class={styles['agent-reply']}>{renderBlocks(currentNode, true, isTail, convId)}</div>;
 		}
 		const openKey = () => `node:${currentNode().agentInstanceId}`;
 		const isOpen = () => openState.isOpen(openKey(), isTail());
@@ -703,7 +706,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 					</>
 				}
 			>
-				{renderBlocks(currentNode, false, isTail)}
+				{renderBlocks(currentNode, false, isTail, convId)}
 			</Collapsible>
 		);
 	};

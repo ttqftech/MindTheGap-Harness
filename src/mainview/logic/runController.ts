@@ -7,11 +7,7 @@
      - beginRun / endRun
      - 发起 / 停止 / 回答提问
 
-   组件（ChatView、标题栏菜单、全局快捷键）只是调用方。以前这套逻辑住在 ChatView 里，
-   靠「ChatView 单实例常驻」这条**隐式契约**才成立（切会话不卸载 ⇒ 订阅不断）——
-   现在它自己持有订阅、生命周期 = 应用生命周期，视图怎么挂载都不影响在飞内容。
-
-   已合并进来的旧文件：`runState.ts`（停止回调桥）、`runSubscription.ts`（订阅集合）。
+   由组件（ChatView、标题栏菜单、全局快捷键）调用。
 
    ⚠️ 「有没有 run 在飞」**不在这里**：那是 per-conversation 的运行态，由后端经
      ConversationMeta.runStatus（三态 running / waiting / stopped）下发，store 按会话存。
@@ -35,10 +31,8 @@ import type { AgentInstanceMessage, AgentStreamEvent, ChatConfig, LlmAttachmentR
 
 // #region 订阅集合
 
-/** conversationId → 取消订阅函数 */
-const sources = new Map<string, () => void>();
-/** conversationId → 当前注册的事件处理器（subscribe 换 handler 时更新） */
-const handlers = new Map<string, (event: AgentStreamEvent) => void>();
+const sources = new Map<string, () => void>();	// conversationId → 取消订阅函数
+const handlers = new Map<string, (event: AgentStreamEvent) => void>();	// conversationId → 当前注册的事件处理器（subscribe 换 handler 时更新）
 /**
  * conversationId → 这条 SSE **真的建连了吗**（底层 EventSource 的 `onopen` 已到）。
  *
@@ -50,11 +44,6 @@ const handlers = new Map<string, (event: AgentStreamEvent) => void>();
 const opened = new Set<string>();
 /** 建连之前登记的回调：真 onopen 时统一触发 */
 const openWaiters = new Map<string, Array<() => void>>();
-
-/** 这个会话当前是不是在监听 SSE */
-export function isSubscribed(conversationId: string): boolean {
-	return sources.has(conversationId);
-}
 
 /** 当前在监听的全部会话 id（供调试用） */
 export function subscribedConversationIds(): string[] {
@@ -401,18 +390,44 @@ const endRun = async (conversationId: string) => {
 	// run 结束：停止监听（后端不再推送）。订阅是 per-conversation 的，关掉这个不会影响其它会话。
 	unsubscribe(conversationId);
 	overlayActions.clear(conversationId);
-	// ⚠️ 不再 clear runError：错误消息要持续显示给用户看，直到下一轮 beginRun 才清。
-	//   以前 endRun 里 clear 掉了，导致 SSE error 事件设的错误消息被紧接着的 endRun 立刻清掉，
-	//   用户只看到状态回到空闲但看不到任何错误提示（2026-09-22 修）。
 	// ⚠️ 这里必须**显式**收尾：runStatus 是后端「活着才下发」的运行态，结束时列表接口里没有这个键，
 	//   光靠 loadConversationCtx 的 meta 刷新清不掉本地那份 running（见 store 的 refreshConversationMeta 注释）。
 	actions.setConversationRunStatus(conversationId, 'stopped');
+
+	/** 用户正在查看的会话是不是该会话的祖先（子会话内联渲染在祖先视图里，跑完不算「还没看」） */
+	function isViewingAncestor(conversationId: string): boolean {
+		const activeId = appState.activeConversationId;
+		if (!activeId) return false;
+		let parentId = appState.conversations.find((c) => c.id === conversationId)?.parentConversationId;
+		while (parentId) {
+			if (parentId === activeId) return true;
+			parentId = appState.conversations.find((c) => c.id === parentId)?.parentConversationId;
+		}
+		return false;
+	}
 	// ⚠️ 跑完了但用户没在看这个会话 → 标未读（侧边栏绿点，点开即清）。
 	//   本来就在这个会话的不标 —— 内容就在眼前，等于已经看过了。
-	if (conversationId !== appState.activeConversationId) markConversationUnread(conversationId);
+	//   子会话也不标：用户正看着它的祖先会话时，它的内容内联渲染在祖先视图里，同样等于看过了。
+	if (conversationId !== appState.activeConversationId && !isViewingAncestor(conversationId)) markConversationUnread(conversationId);
 	// 重拉 ctx（拿「已提交」的内容）+ 刷新 meta（标题 / updatedAt 以后端为准）
 	await loadConversationCtx(conversationId, true);
 };
+
+/**
+ * 会话被**删除**后的彻底清理：停订阅 + 清掉它全部 per-conversation 在飞状态。
+ *
+ * 为什么不能靠 `done` 收尾：后端 `cancelRun` 只给被级联停掉的**子会话**补 `done`，
+ * 对被直接取消 / 删除的会话本身只发 `agent_end`（见 runManager.cancelRun）；而前端
+ * `deleteConversation` 也只把会话从列表里摘掉、不做本地 endRun。两头都不管 ⇒ 订阅一直挂着。
+ * 由 `initRunController` 的列表 effect 兜底：会话从列表消失即清理（列表唯一的删除来源就是 deleteConversation）。
+ */
+function purgeConversation(conversationId: string): void {
+	unsubscribe(conversationId);	// 走 `unsubscribe` + 清 store，**不走 endRun** —— endRun 会 `loadConversationCtx(force)` 去重拉一个已经被删掉的会话（后端 404），还会误标未读。
+	overlayActions.clear(conversationId);
+	runErrorActions.clear(conversationId);
+	streamTickActions.clear(conversationId);
+	todoListActions.clear(conversationId);
+}
 
 /**
  * 把自己的这条消息**先**摆到在飞 overlay 里。
@@ -544,21 +559,25 @@ export async function answerAskUser(conversationId: string, callId: string, text
 /**
  * 把「页面加载时后端仍在跑」的会话接回 SSE。
  *
- * 订阅只在 `beginRun` 里建，而刷新页面 / 重连之后前端一个订阅都没有 ——
- * 列表里 runStatus 是 running / waiting 的会话仍在后端跑，但它的事件无处可送，
- * 于是界面停在「运行中」且收不到任何新内容，只能再刷新一次才看到结果。
- * 这里按列表现状补订阅（已经订阅的会跳过），并随列表 / 运行态变化自动跟进。
+ * 背景：订阅只在 `beginRun` 里建，而刷新页面 / 重连之后前端没有订阅。
+ * 做法：因为列表里 runStatus 是 running / waiting 的会话仍在后端跑，这里按列表现状补订阅（已经订阅的会跳过），并随列表 / 运行态变化自动跟进。
  *
- * ⚠️ 交给 `createRoot` 是因为这个 effect 跟任何组件都无关：它是应用级的，
- *   不该因为 ChatView 卸载而消失（那正是旧实现的老毛病）。
+ * ⚠️ 交给 `createRoot` 是因为这个 effect 是应用级的，跟任何组件都无关。
  */
 export function initRunController(): void {
 	createRoot(() => {
 		createEffect(() => {
+			const liveIds = new Set<string>();
 			for (const conv of appState.conversations) {
+				liveIds.add(conv.id);
 				if (conv.runStatus !== 'running' && conv.runStatus !== 'waiting') continue;
-				if (isSubscribed(conv.id)) continue;
+				if (sources.has(conv.id)) continue;	// 已订阅，跳过。
 				subscribe(conv.id, (event) => handleStreamEvent(conv.id, event));
+			}
+			// 会话被删除后从列表消失（syncConversationList 只增不删，删除是唯一来源）：
+			// 删除路径没有 done 事件可依赖，这里把它的订阅与在飞状态一并清掉，免得 SSE 一直挂着。
+			for (const id of Array.from(sources.keys())) {
+				if (!liveIds.has(id)) purgeConversation(id);
 			}
 		});
 	});

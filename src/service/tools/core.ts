@@ -45,7 +45,7 @@ export interface ToolContext {
 	safety: ToolSafety;
 	signal: AbortSignal;
 	// ---- 编排原语 ----
-	delegate: (agentId: string, task: string) => Promise<ToolResult>;
+	delegate: (agentId: string, task: string, title: string) => Promise<ToolResult>;
 	finish: (summary: string) => Promise<ToolResult>;
 	resumePendingChild: (agentInstanceId: string) => Promise<ToolResult>;
 	resumeCompletedChild: (agentInstanceId: string, followUp: string) => Promise<ToolResult>;

@@ -251,7 +251,7 @@ export default function Sidebar() {
 				}),
 			},
 			{ type: 'separator' },
-			{ type: 'normal', value: 'delete', label: '删除任务', onClick: () => { void actions.deleteConversation(conv.id); } },
+			{ type: 'normal', value: 'delete', label: '删除会话', onClick: () => { void actions.deleteConversation(conv.id); } },
 		];
 		const rect = el.getBoundingClientRect();
 		showMenu({
@@ -302,11 +302,14 @@ export default function Sidebar() {
 						<span style="flex: 1" />
 						<span class={styles['new-task-shortcut']}>Ctrl N</span>
 					</button>
+					{/* 讨论组（Part B 预留）：「新建讨论组」按钮放在「新建会话」下方，比它小一号；
+					    点击弹组建对话框（选主会话 + 成员），会话右键菜单提供「加入讨论组 / 移出讨论组」。
+					    类型已预留：shared/agent.ts 的 DiscussionGroup / ConversationMeta.groupId */}
 
 					<div class={styles['list-header']}>
-						<span class={styles['list-header-title']}>任务列表</span>
+						<span class={styles['list-header-title']}>会话列表</span>
 						<span style="flex: 1" />
-						<button class={styles['list-header-btn']} title="搜索任务" aria-label="搜索任务" onclick={() => setShowSearch((v) => !v)}>
+						<button class={styles['list-header-btn']} title="搜索会话" aria-label="搜索会话" onclick={() => setShowSearch((v) => !v)}>
 							<SearchIcon />
 						</button>
 						<button class={styles['list-header-btn']} title="列表选项" aria-label="列表选项" onclick={(e) => openListOptions(e.currentTarget)}>
@@ -315,7 +318,7 @@ export default function Sidebar() {
 					</div>
 
 					<Show when={showSearch()}>
-						<input type="text" class={styles['search-input']} placeholder="搜索任务..." value={searchText()} oninput={(e) => setSearchText(e.currentTarget.value)} />
+						<input type="text" class={styles['search-input']} placeholder="搜索会话..." value={searchText()} oninput={(e) => setSearchText(e.currentTarget.value)} />
 					</Show>
 				</div>
 
@@ -350,6 +353,7 @@ export default function Sidebar() {
 									<div class={styles.treeItems}>
 										<For each={conversations()}>{(conv) => {
 											const isActive = () => state.activeConversationId === conv.id;
+											const parentConversation = () => state.conversations.find((c) => c.id === conv.parentConversationId);
 											return (
 												<div
 													class={styles.treeItem}
@@ -368,17 +372,38 @@ export default function Sidebar() {
 													{...useTooltip([
 														conv.title,
 														conv.description || '',
+														// 子会话（平铺 + 标记）：悬浮能看到它是谁委托出来的
+														conv.parentConversationId
+															? `父会话：${state.conversations.find((c) => c.id === conv.parentConversationId)?.title ?? '（已删除）'}`
+															: '',
 														`创建：${getTimeString(new Date(conv.createdAt), false)}`,
 														`更新：${getTimeString(new Date(conv.updatedAt), false)}`,
 													].filter(Boolean).join('\n'), 'tr')}
 												>
 													<span class={styles['tree-item-marker']} />
+													<Show when={conv.parentConversationId}>
+														<button
+															class={styles['tree-item-child']}
+															title={parentConversation() ? '跳转到父会话' : '父会话已删除'}
+															aria-label="跳转到父会话"
+															disabled={!parentConversation()}
+															onclick={(e) => {
+																e.stopPropagation();
+																const parent = parentConversation();
+																if (!parent) return;
+																setExpandedFolders((prev) => new Set(prev).add(parent.folderId));
+																actions.setActiveConversation(parent.id);
+															}}
+														>
+															🔗
+														</button>
+													</Show>
 													<span class={styles['tree-item-title']}>{conv.title}</span>
 													<span class={styles['tree-item-time']}>{compactTime(conv.updatedAt)}</span>
 													<button
 														class={styles['row-action']}
-														title="删除任务"
-														aria-label="删除任务"
+														title="删除会话"
+														aria-label="删除会话"
 														onclick={(e) => {
 															e.stopPropagation();
 															actions.deleteConversation(conv.id);
@@ -390,7 +415,7 @@ export default function Sidebar() {
 											);
 										}}</For>
 										<Show when={conversations().length === 0}>
-											<div class={styles['tree-empty']}>{searchText() ? '（无匹配任务）' : '（暂无任务）'}</div>
+											<div class={styles['tree-empty']}>{searchText() ? '（无匹配会话）' : '（暂无会话）'}</div>
 										</Show>
 									</div>
 								</Show>

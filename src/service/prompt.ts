@@ -353,6 +353,7 @@ function oneLine(text?: string): string {
 function childEntry(agentInstance: AgentInstance): Record<string, unknown> {
 	return {
 		agentInstanceId: agentInstance.agentInstanceId,
+		conversationId: agentInstance.conversationId,
 		agentId: agentInstance.agentId,
 		agentName: agentInstance.agentName,
 		depth: agentInstance.depth,

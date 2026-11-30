@@ -16,6 +16,7 @@
    ========================================================================== */
 
 import type { AgentCtx, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, ImageQuality, UsageEntry, VideoQuality } from '@shared/agent';
+import type { CtxResolver } from '@mainview/logic/projection';
 
 /** 一张图片在上下文里大致占的 token：按压缩档位折算；老附件没有 quality（= 未重编码）按原图兜底 */
 const IMAGE_TOKENS: Record<ImageQuality, number> = {
@@ -158,12 +159,13 @@ export interface ContextUsageRow {
 /**
  * 依次列出根 Agent 与所有子 Agent 的上下文用量。
  * 顺序按父子关系 DFS，和聊天记录里 Agent 的嵌套顺序一致。
+ * @param resolve 子会话 ctx 解析器（子 Agent = 独立会话）；不传则只统计本 ctx 内的旧式子实例
  */
-export function collectContextUsage(ctx: AgentCtx | null | undefined, limitOf: (modelId: string | undefined) => number | undefined, isGenerating: boolean): ContextUsageRow[] {
+export function collectContextUsage(ctx: AgentCtx | null | undefined, limitOf: (modelId: string | undefined) => number | undefined, isGenerating: boolean, resolve?: CtxResolver): ContextUsageRow[] {
 	if (!ctx) return [];
 	const rows: ContextUsageRow[] = [];
-	const visit = (id: string) => {
-		const instance = ctx.agentInstances[id];
+	const visit = (ownerCtx: AgentCtx, id: string) => {
+		const instance = ownerCtx.agentInstances[id];
 		if (!instance) return;
 		const last = lastUsageEntry(instance);
 		// 上次请求的真实输入 + 真实输出 + 那次调用之后新追加的消息（工具结果 / 反思等）
@@ -191,8 +193,18 @@ export function collectContextUsage(ctx: AgentCtx | null | undefined, limitOf: (
 			limit,
 			percent: limit && limit > 0 ? (tokens / limit) * 100 : undefined,
 		});
-		for (const childId of instance.childAgentInstanceIds ?? []) visit(childId);
+		for (const childId of instance.childAgentInstanceIds ?? []) visit(ownerCtx, childId);
+		// 子 Agent = 独立会话：链接记在 ctx.childLinks（只有根实例持有），按会话去重后下钻
+		if (id === ownerCtx.rootAgentInstanceId && resolve) {
+			const seen = new Set<string>();
+			for (const link of ownerCtx.childLinks ?? []) {
+				if (seen.has(link.childConversationId)) continue;
+				seen.add(link.childConversationId);
+				const childCtx = resolve(link.childConversationId);
+				if (childCtx) visit(childCtx, childCtx.rootAgentInstanceId);
+			}
+		}
 	};
-	visit(ctx.rootAgentInstanceId);
+	visit(ctx, ctx.rootAgentInstanceId);
 	return rows;
 }

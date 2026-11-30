@@ -473,6 +473,11 @@ export type AgentInstanceMessage = LlmMessage & {
 	/** `kind` 对应的结构化载荷 */
 	data?: ToolResultInfo | ReflectionInfo;
 	/**
+	 * 讨论组预留：这条消息的发言人（Agent 真名 + 随机编号）。
+	 * 组内其他 Agent 的消息会以 `role:'user'` 落进本会话，靠它渲染发言人头；未实现，暂不写入。
+	 */
+	speaker?: string;
+	/**
 	 * 这次 LLM 调用的账本，挂在**这次调用的产出物**上（assistant 条目 / 反思条目）。
 	 *
 	 * 为什么不做成一条独立的 `role:'system'` 条目：usage 本来就是「某一次 LLM 调用附带的一条数据」，
@@ -546,6 +551,7 @@ export interface AgentInstance {
 	 * 「这一句话就花了这么多」。界面用投影按「本次发言区间」现算的 `RunUsage`（见 projection.ts）。
 	 */
 	llmCalls: number;
+	/** 旧架构遗留：同 ctx 内的子实例 id。子 Agent 改 conversation 维度后不再写入，只为渲染老会话保留 */
 	childAgentInstanceIds: string[];
 	/**
 	 * 本实例**终身**累计 token（由 runner 在每次 callLlm 后累加）。
@@ -597,11 +603,31 @@ export interface BackgroundTask {
 	agentInstanceId?: string;	// 发起它的 Agent 实例
 }
 
+/**
+ * 父会话对一次委托的**轻量记录**（子 Agent 改 conversation 维度，2026-11-08）。
+ *
+ * 子 Agent 的消息 / 状态 / 总结都在子会话自己的 ctx 里，父 ctx 只留这条链接：
+ * 渲染时按 `childConversationId` 拉子会话 ctx 下钻；提示词里的子实例名册从子会话现读。
+ * 同一个子会话被多次唤醒（resume_*）会有多条记录，按 `callId` 区分各次等待。
+ */
+export interface ChildLink {
+	callId: string;	// 父实例里这次 delegate / resume_* 工具调用的 id
+	toolName: string;	// delegate / resume_pending_child / resume_completed_child
+	childConversationId: string;	// 子 Agent 所在的会话（它自己的根实例就是被委托的 Agent）
+	childAgentInstanceId: string;	// 子会话根实例 id（resume_* / ask_child 用它指认目标）
+	agentId: string;
+	agentName: string;
+	task: string;	// 本次委托的任务说明
+	createdAt: number;
+}
+
 export interface AgentCtx {
 	conversationId: string;
 	modeId: string;
 	rootAgentInstanceId: string;
 	agentInstances: Record<string, AgentInstance>;
+	/** 委托出去的子会话链接（子 Agent 的消息不在本 ctx 里，见 ChildLink） */
+	childLinks?: ChildLink[];
 	/** 扁平事件流（UI 渲染 / 审计用，体量小，不含完整消息体） */
 	events: AgentEvent[];
 	/** 待办清单（纯文本，checkbox 行） */
@@ -765,6 +791,12 @@ export interface AgentRunRequest {
 	 * 并从中取 `safety` 作为本次 run 的工具闸门；不传时退回全局 `settings.chatDefaults`。
 	 */
 	chatConfig?: ChatConfig;
+	/**
+	 * 深度偏移（**后端内部字段**，前端不传）：子会话被父 Agent 委托 / 唤醒运行时，
+	 * 根实例的 depth 从它起算（= 父实例 depth + 1），委托深度因此跟着这条 run 走。
+	 * 用户直接在子会话里发言时不带它 → depth 归 0，子 Agent 又能往下委托一层。
+	 */
+	depthOffset?: number;
 }
 
 /** ask_user 中单个问题的定义 */
@@ -990,6 +1022,16 @@ export interface ConversationMeta {
 	 * 老会话没有这个字段 = 用 `settings.chatDefaults` 兜底。
 	 */
 	chatConfig?: ChatConfig;
+	/**
+	 * 子会话的根 Agent id（委托时由父 Agent 选定）。
+	 * 普通会话没有它 → 根实例用 `mode.rootAgent`；子会话有它 → 根实例固定是这个 Agent，
+	 * 用户直接进来发言也继续以它的身份跑（不随模式切换被转换）。
+	 */
+	rootAgentId?: string;
+	/** 我是哪个会话委托出来的子会话（侧边栏平铺时据此打「子任务」标记）；普通会话没有 */
+	parentConversationId?: string;
+	/** 讨论组预留：所属讨论组 id（一个会话至多属于一个组）。未实现，暂不写入 */
+	groupId?: string;
 }
 
 /**
@@ -1036,6 +1078,22 @@ export interface Folder {
 	/** 工作目录绝对路径；「本地」没有 */
 	path?: string;
 	isLocal?: boolean;
+}
+
+/**
+ * 讨论组（**预留，未实现**，2026-11-08）。
+ *
+ * 规划：多个会话组成一个讨论组，组内消息流合并 —— 主会话是用户-facing 的主时间线，
+ * 成员会话各自保留自己的 LLM 上下文（别人的消息以 `role:'user'` + `speaker` 落进来）。
+ * 侧边栏以可折叠分组呈现（成员从普通列表隐去）；组内会话在离组前不能再委托子 Agent。
+ * 这里先把类型立住，storage / 工具 / 侧边栏的实现位置见 docs/架构-Agent编排.md 的预留段落。
+ */
+export interface DiscussionGroup {
+	id: string;
+	name?: string;
+	mainConversationId: string;	// 用户-facing 的主会话
+	memberConversationIds: string[];	// 成员会话（含主会话）
+	createdAt: number;
 }
 
 // #endregion

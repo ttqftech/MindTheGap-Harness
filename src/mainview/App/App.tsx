@@ -12,6 +12,7 @@ import { setFFBoxContainer } from '@mainview/bridges/ffboxBridge';
 import { state, setState, actions, initApp, getActiveConversation, isConversationAlive, isAuthed } from '@mainview/stores';
 import { newConversation } from '@mainview/logic/appCommands';
 import { stopRun, initRunController } from '@mainview/logic/runController';
+import { initChildConversationLoader } from '@mainview/logic/childConversations';
 import { autoConnect } from '@mainview/logic/authController';
 import styles from './App.module.css';
 
@@ -63,6 +64,9 @@ export default function App() {
 
 		// 把「刷新页面时后端仍在跑」的会话接回 SSE（订阅是应用级的，见 runController 的说明）
 		initRunController();
+
+		// 当前会话引用的子会话（子 Agent = 独立会话）按需补进列表并拉 ctx
+		initChildConversationLoader();
 
 		// 登录 / 掉线：启动时自动试一次（保存的凭据，没有就用空口令试管理员），
 		void autoConnect();

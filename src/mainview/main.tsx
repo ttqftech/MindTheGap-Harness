@@ -1,12 +1,13 @@
 import { render } from 'solid-js/web';
 import App from '@mainview/App/App';
 import { state, actions } from '@mainview/stores';
+import { subscribedConversationIds } from '@mainview/logic/runController';
 import { rpc } from '@mainview/bridges/rpc';
 import '@mainview/styles/global.css';
 import '@mainview/theme/theme.css';
 
 // dev-only debug exposure
-(window as any).__store = { state, actions };
+(window as any).__store = { state, actions, subscribedConversationIds };
 
 render(() => <App />, document.getElementById('root')!);
 

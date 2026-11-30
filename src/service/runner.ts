@@ -19,12 +19,12 @@
  */
 
 import { join } from 'node:path';
-import type { AgentCtx, AgentDefinition, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, AgentRunRequest, AgentStreamEvent, BackgroundTask, ConversationRunStatus, LlmAttachmentRef, LlmMessage, LlmPurpose, LlmTriggerReason, MediaKind, ModeDefinition, ModelConfig, StreamEventDraft, TokenUsage, ToolControl, ToolResult, ToolResultInfo, ToolSafety, UsageEntry } from '@shared/agent';
+import type { AgentCtx, AgentDefinition, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, AgentRunRequest, AgentStreamEvent, BackgroundTask, ChildLink, ConversationRunStatus, LlmAttachmentRef, LlmMessage, LlmPurpose, LlmTriggerReason, MediaKind, ModeDefinition, ModelConfig, ParamValue, StreamEventDraft, TokenUsage, ToolControl, ToolResult, ToolResultInfo, ToolSafety, UsageEntry } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG } from '@shared/agent';
 import { callLlm, LlmEmptyResponseError } from './llm/model';
 import { mcpManager } from './mcp/manager';
 import { getMode, isLoaded, listModes, loadAllPlugins, resolveReflectionPrompt } from './plugins/loader';
-import { conversations, ensureConversationDir, settings, snapshot } from './storage';
+import { conversations, ensureConversationDir, getConversationCtxById, settings, snapshot } from './storage';
 import { readAttachmentBase64, attachmentExists } from './attachments';
 import { logMsg } from '../shared/utils';
 import { renderSystemPrompt, renderStatePrompt, renderEffortPrompt } from './prompt';
@@ -184,7 +184,7 @@ function newMessageId(): string {
  *
  * @param id 显式指定（该条目已经有消费者在盯时必传 —— 比如一次 LLM 调用的 assistant 条目要在 `callLlm` **之前**就把 id 发进流里，chunk 才能归位）；不传则由发号器分配。
  */
-function message(msg: LlmMessage, id?: string): AgentInstanceMessage {
+export function message(msg: LlmMessage, id?: string): AgentInstanceMessage {
 	return { ...msg, id: id ?? newMessageId(), updatedAt: now() };
 }
 
@@ -362,8 +362,43 @@ type DeltaStreamEvent = {
 };
 const STREAM_COALESCE_MS = 50;	// 增量事件的合并窗口（ms）
 
+/**
+ * 子会话编排钩子（由 runManager 注入）。
+ *
+ * 子 Agent 改 conversation 维度后，委托 / 唤醒都要跨会话起停 Runner —— 那套注册表
+ * （activeRunners）住在 runManager 里。runner 不能反向 import runManager（会成环），
+ * 所以开跑时把这几个原语注入进来；runner 只管「记录 childLink + 挂起父实例」。
+ */
+export interface ChildSpawnParams {
+	agentId: string;
+	title: string;
+	task: string;
+	parentConversationId: string;
+	depthOffset: number;
+	modeId: string;
+	vars: Record<string, ParamValue>;
+	model: ModelConfig;
+	runningDir: string;
+}
+export type ChildSpawnResult = { childConversationId: string; childAgentInstanceId: string } | { error: string };
+export interface ChildResumeParams {
+	childConversationId: string;
+	userMessage: string;
+	wakeUp?: boolean;
+	depthOffset: number;
+	modeId: string;
+	vars: Record<string, ParamValue>;
+	model: ModelConfig;
+	runningDir: string;
+}
+export interface ChildRunHooks {
+	spawn: (params: ChildSpawnParams) => ChildSpawnResult;
+	resume: (params: ChildResumeParams) => { ok: boolean; error?: string };
+}
+
 export interface RunnerOptions {
 	onStream?: (event: AgentStreamEvent) => void;
+	childRuns?: ChildRunHooks;
 }
 
 export class AgentRunner {
@@ -379,14 +414,14 @@ export class AgentRunner {
 	private safety: ToolSafety;
 	private ctx: AgentCtx;
 	private options: RunnerOptions;
+	/** 本次 run 根实例的深度起点：委托运行时 = 父 depth + 1；用户直接发言 = 0（见 AgentRunRequest.depthOffset） */
+	private depthOffset: number;
 
 	private abortController = new AbortController();
 	private aborted = false;
 
 	/** 正在跑 agentLoop 的实例（防止同一实例被并发重入） */
 	private busy = new Set<string>();
-	/** 子实例 → 它属于哪次委托 */
-	private childLink = new Map<string, { parentAgentInstanceId: string; callId: string; toolName: string }>();
 	/** 挂起中的 callId → 它在等什么（见 `PendingWait`）。回填后删除 */
 	private pendingWait = new Map<string, PendingWait>();
 
@@ -416,6 +451,7 @@ export class AgentRunner {
 		this.safety = normalizeSafety(params.request.chatConfig?.safety ?? settings.chatDefaults.safety);
 		this.ctx = params.ctx;
 		this.options = params.options ?? {};
+		this.depthOffset = params.request.depthOffset ?? 0;
 		this.donePromise = new Promise((resolve) => {
 			this.doneResolve = resolve;
 		});
@@ -499,25 +535,29 @@ export class AgentRunner {
 		this.ctx.modeId = this.mode.id;
 
 		let root = this.ctx.agentInstances[this.ctx.rootAgentInstanceId];
+		// 子会话的根 Agent 由委托时选定（conversation.rootAgentId），不随模式根 Agent 走；
+		// 普通会话没有这个字段 → 用 mode.rootAgent。用户直接进子会话发言也以它的身份继续。
+		const expectedRootAgent = conversations[this.conversationId]?.rootAgentId ?? this.mode.rootAgent;
 		// 新建根实例时由 createInstance 负责发 agent_start；只有「沿用已有实例」才在这里补发
 		const isNewRoot = !root;
 		if (isNewRoot) {
 			const instanceId = uid();
-			const def = this.mode.agents[this.mode.rootAgent];
+			const def = this.mode.agents[expectedRootAgent];
+			if (!def) throw new Error(`模式 "${this.mode.id}" 的根 Agent "${expectedRootAgent}" 不存在配置`);
 			root = this.createInstance({
 				agentInstanceId: instanceId,
-				agentId: this.mode.rootAgent,
+				agentId: expectedRootAgent,
 				def,
-				depth: 0,
+				depth: this.depthOffset,
 				task: userMessage,
 				attachments,
 			});
 			this.ctx.agentInstances[instanceId] = root;
 			this.ctx.rootAgentInstanceId = instanceId;
-		} else if (root.agentId !== this.mode.rootAgent) {
+		} else if (root.agentId !== expectedRootAgent) {
 			// 使用新模式的根 Agent 替换原来的 root
-			const newAgentDef = this.mode.agents[this.mode.rootAgent];
-			if (!newAgentDef) throw new Error(`模式 "${this.mode.id}" 的根 Agent "${this.mode.rootAgent}" 不存在配置`);
+			const newAgentDef = this.mode.agents[expectedRootAgent];
+			if (!newAgentDef) throw new Error(`模式 "${this.mode.id}" 的根 Agent "${expectedRootAgent}" 不存在配置`);
 			logMsg(`[Runner] 切换模式：根实例 ${root.agentInstanceId} 的 Agent "${root.agentId}" → "${newAgentDef.id}"（模式 "${root.modeId}" → "${this.mode.id}"），保留 ${root.messages.length} 条消息记录`);
 			root.agentId = newAgentDef.id;
 			root.agentName = newAgentDef.name;
@@ -525,6 +565,8 @@ export class AgentRunner {
 			root.lastUpdatedAt = now();
 
 		}
+		// 深度跟着本次 run 走：委托运行 = 父 depth + 1，用户直接发言 = 0（子 Agent 因此又能往下委托一层）
+		root.depth = this.depthOffset;
 
 		/**
 		 * 上一轮挂起的 client 工具（ask_user）在用户发新消息时算作「已跳过」
@@ -538,6 +580,17 @@ export class AgentRunner {
 					const result: ToolResult = { success: true, content: '用户已跳过此提问', structured: { askUserStatus: 'skipped' as const } };
 					const skippedEntry = this.writeToolResult(instance, callId, result);
 					this.emitStream({ type: 'tool_end', agentInstanceId: instance.agentInstanceId, messageId: skippedEntry.id, callId, toolName: 'ask_user', result });
+				} else if (this.pendingWait.get(callId) === 'child') {
+					// 等子 Agent 的调用被新发言作废：回填一条「不再等待」的终态结果，
+					// 否则占位结果永远停在 pending，界面上的工具行会一直转圈。子会话本身不受影响（仍可 resume_completed_child 唤醒）。
+					const link = (this.ctx.childLinks ?? []).find((l) => l.callId === callId);
+					const result: ToolResult = {
+						success: false,
+						content: '用户已开始新一轮对话，本次委托不再等待。子会话仍保留，可用 resume_completed_child 重新唤醒。',
+						structured: { childConversationId: link?.childConversationId, status: 'done' },
+					};
+					const entry = this.writeToolResult(instance, callId, result);
+					this.emitStream({ type: 'tool_end', agentInstanceId: instance.agentInstanceId, messageId: entry.id, callId, toolName: link?.toolName ?? 'delegate', result });
 				}
 				this.pendingWait.delete(callId);
 			}
@@ -592,13 +645,11 @@ export class AgentRunner {
 	    return def;
 	}
 
-	/** 创建一个 Agent 实例，放入 this.ctx 中，并补充父实例的 childAgentInstanceIds、发送事件 */
-	private createInstance(params: { agentInstanceId: string; agentId: string; def: AgentDefinition; depth: number; task: string; parentAgentInstanceId?: string; attachments?: LlmAttachmentRef[] }): AgentInstance {
+	/** 创建一个 Agent 实例，放入 this.ctx 中，并发送事件（子 Agent 改 conversation 维度后，一个 ctx 只有根实例） */
+	private createInstance(params: { agentInstanceId: string; agentId: string; def: AgentDefinition; depth: number; task: string; attachments?: LlmAttachmentRef[] }): AgentInstance {
 		const firstUserEntry = message({
 			role: 'user',
-			content: params.parentAgentInstanceId
-				? `[来自父 Agent 的任务]\n${params.task}`	// TODO 提示词中同样可以嵌入 parentPrompt，考虑配置是否插入这句话
-				: params.task,
+			content: params.task,
 			attachments: params.attachments,
 		});
 		const instance: AgentInstance = {
@@ -607,7 +658,6 @@ export class AgentRunner {
 			modeId: this.mode.id,
 			agentId: params.agentId,
 			agentName: params.def.name,
-			parentAgentInstanceId: params.parentAgentInstanceId,
 			depth: params.depth,
 			status: 'running',
 			task: params.task,
@@ -623,13 +673,6 @@ export class AgentRunner {
 		};
 		this.ctx.agentInstances[params.agentInstanceId] = instance;
 
-		if (params.parentAgentInstanceId) {
-			const parent = this.ctx.agentInstances[params.parentAgentInstanceId];
-			if (parent && !parent.childAgentInstanceIds.includes(params.agentInstanceId)) {
-				parent.childAgentInstanceIds.push(params.agentInstanceId);
-			}
-		}
-
 		this.emitEvent(instance, 'agent_start', {
 			agentId: instance.agentId,
 			agentName: instance.agentName,
@@ -641,7 +684,6 @@ export class AgentRunner {
 			type: 'agent_start',
 			agentInstanceId: instance.agentInstanceId,
 			messageId: firstUserEntry.id,
-			parentAgentInstanceId: params.parentAgentInstanceId,
 			agentId: instance.agentId,
 			agentName: instance.agentName,
 			depth: instance.depth,
@@ -863,11 +905,7 @@ export class AgentRunner {
 				// 这里不再发 SSE error，否则前端会再摆一块即时错误（还一直挂到下一轮 beginRun）。
 				// SSE error 只留给「连 ctx 都没来得及记」的框架级失败（见 http-server）。
 				this.emitStream({ type: 'agent_end', agentInstanceId, status: 'failed', summary: err.message });
-				this.handleChildTerminal(instance);
-				// ⭐ 根实例自己出错时，这个 run 就没人推进了：`handleChildTerminal` 只对有 parent 的子实例生效，
-				//    根实例没有 childLink ⇒ 直接 return，`donePromise` 永不 resolve，SSE 一直挂着。
-				//    实测上游空壳抖动打死根实例两次（第 2 轮 `cv24post-r1`、本轮 `cv34b-r2`），
-				//    客户端与串行基准都只能干等到 20 分钟墙钟才放弃 —— 白烧的是排队时间，不是 token。
+				// ⭐ 根实例自己出错时，这个 run 就没人推进了：必须显式发 done 并 resolve donePromise，否则 SSE 一直挂着，客户端只能干等到墙钟超时。
 				if (instance.agentInstanceId === this.ctx.rootAgentInstanceId) {
 					this.emitStream({ type: 'done', summary: err.message });
 					this.persist();
@@ -931,7 +969,7 @@ export class AgentRunner {
 				mode: this.mode,
 				safety: this.safety,
 				signal: this.abortController.signal,
-				delegate: async (agentId, task) => this.primitiveDelegate(instance, call.id, agentId, task, call.name),
+				delegate: async (agentId, task, title) => this.primitiveDelegate(instance, call.id, agentId, task, title, call.name),
 				finish: async (summary) => ({
 					success: true,
 					content: summary,
@@ -984,7 +1022,7 @@ export class AgentRunner {
 				result,
 			});
 			// ⚠️ delegate / resume_* 的即时结果只是**占位**（「未完成，完成后回填到这里」），
-			// 真正的总结要等子实例进入终态时由 handleChildTerminal 写回。
+			// 真正的总结要等子会话进入终态时由 runManager 通知本 runner 的 resolveChildConversation 写回。
 			// 所以它们不算「已解析」：否则下面会把 callId 从 pendingCallIds 里摘掉，
 			// 父实例会在子 Agent 还在跑的时候就重入（破坏「等子 Agent，不重入」的不变式，
 			// 表现为父 Agent 把占位文案当成子任务的最终结果直接汇报）。
@@ -1112,38 +1150,55 @@ export class AgentRunner {
 		}
 	}
 
-	private primitiveDelegate(
+	/**
+	 * delegate：跨会话委托。子 Agent 不再是本 ctx 里的实例，而是一个独立会话
+	 * （由 runManager 的 spawn 钩子创建并开跑），这里只记录 ChildLink + 挂起父实例。
+	 */
+	private async primitiveDelegate(
 		parent: AgentInstance,
 		callId: string,
 		agentId: string,
 		task: string,
+		title: string,
 		toolName: string,
-	): ToolResult {
+	): Promise<ToolResult> {
 		const def = this.mode.agents[agentId];
 		if (!def) return { success: false, content: `不存在的 agentId: ${agentId}` };
+		const hooks = this.options.childRuns;
+		if (!hooks) return { success: false, content: '子会话编排钩子未注入，无法委托' };
 
-		const childId = uid();
-		this.createInstance({
-			agentInstanceId: childId,
+		const spawned = hooks.spawn({
 			agentId,
-			def,
-			depth: parent.depth + 1,
+			title,
 			task,
-			parentAgentInstanceId: parent.agentInstanceId,
+			parentConversationId: this.conversationId,
+			depthOffset: parent.depth + 1,
+			modeId: this.mode.id,
+			vars: snapshot(this.vars),
+			model: snapshot(this.model),
+			runningDir: this.runningDir,
 		});
-		this.childLink.set(childId, { parentAgentInstanceId: parent.agentInstanceId, callId, toolName });
+		if ('error' in spawned) return { success: false, content: spawned.error };
 
+		this.recordChildLink({
+			callId,
+			toolName,
+			childConversationId: spawned.childConversationId,
+			childAgentInstanceId: spawned.childAgentInstanceId,
+			agentId,
+			agentName: def.name,
+			task,
+			createdAt: now(),
+		});
 		parent.pendingCallIds = Array.from(new Set([...(parent.pendingCallIds ?? []), callId]));
 		parent.status = 'pending';
 		parent.lastUpdatedAt = now();
 		this.persist();
 
-		this.enterLoop(childId, 'initial');
-
 		return {
 			success: true,
-			content: `已委托子 Agent [${agentId}] agentInstanceId=${childId}（**未完成**，完成后会把总结回填到这里）`,
-			structured: { childAgentInstanceIds: [childId], status: 'pending' },
+			content: `已委托子 Agent [${agentId}] ${def.name}（conversationId=${spawned.childConversationId}，**未完成**，完成后会把总结回填到这里）`,
+			structured: { childConversationId: spawned.childConversationId, childAgentInstanceIds: [spawned.childAgentInstanceId], status: 'pending' },
 			control: { kind: 'await_child' } satisfies ToolControl,
 		};
 	}
@@ -1152,48 +1207,61 @@ export class AgentRunner {
 		return this.ctx.agentInstances[instanceId];
 	}
 
-	/** 从某实例出发，向下找最深的未完成（pending / interrupted）实例 */
-	private deepestUnfinished(rootId: string): AgentInstance | undefined {
-		let best: AgentInstance | undefined;
-		const visit = (id: string, depth: number) => {
-			const instance = this.findInstance(id);
-			if (!instance) return;
-			if (instance.status === 'pending' || instance.status === 'interrupted') {
-				if (!best || instance.depth > best.depth || (instance.depth === best.depth && depth > 0)) best = instance;
-			}
-			for (const childId of instance.childAgentInstanceIds) visit(childId, depth + 1);
-		};
-		for (const childId of this.findInstance(rootId)?.childAgentInstanceIds ?? []) visit(childId, 0);
-		return best;
+	/** 记录一次委托 / 唤醒对应的子会话链接（同一个子会话被多次唤醒时会有多条，按 callId 区分） */
+	private recordChildLink(link: ChildLink): void {
+		this.ctx.childLinks = [...(this.ctx.childLinks ?? []), link];
+	}
+
+	/** 按「子实例 id 或子会话 id」找最近一次链接（resume / ask_child 的入参两种都认） */
+	private findChildLink(requestedId: string): ChildLink | undefined {
+		return (this.ctx.childLinks ?? []).findLast((link) => link.childAgentInstanceId === requestedId || link.childConversationId === requestedId);
+	}
+
+	/** 子会话的根实例（跨会话读 ctx；子会话不存在 / 还没建根时返回 undefined） */
+	private childInstanceOf(link: ChildLink): AgentInstance | undefined {
+		const childCtx = getConversationCtxById(link.childConversationId);
+		if (!childCtx) return undefined;
+		return childCtx.agentInstances[link.childAgentInstanceId] ?? childCtx.agentInstances[childCtx.rootAgentInstanceId];
 	}
 
 	private primitiveResumePending(parent: AgentInstance, callId: string, requestedId: string, toolName: string): ToolResult {
-		const requested = this.findInstance(requestedId);
-		const target = requested && (requested.status === 'pending' || requested.status === 'interrupted')
-			? requested
-			: this.deepestUnfinished(parent.agentInstanceId);
+		const hooks = this.options.childRuns;
+		if (!hooks) return { success: false, content: '子会话编排钩子未注入，无法恢复子 Agent' };
 
-		if (!target) {
-			return { success: false, content: '没有找到可恢复的子 Agent（没有 pending / interrupted 的子实例）' };
-		}
-		if (this.busy.has(target.agentInstanceId)) {
-			return { success: false, content: `子 Agent ${target.agentInstanceId} 正在运行中，无需恢复` };
-		}
+		const requestedLink = requestedId ? this.findChildLink(requestedId) : undefined;
+		const requestedChild = requestedLink ? this.childInstanceOf(requestedLink) : undefined;
+		// 指定的子会话不可恢复时，退回「挑一个 pending / interrupted 的直接子会话」（与旧版 deepestUnfinished 同语义，子会话只有一层）
+		const link = requestedChild && (requestedChild.status === 'pending' || requestedChild.status === 'interrupted')
+			? requestedLink
+			: (this.ctx.childLinks ?? []).findLast((candidate) => {
+				const child = this.childInstanceOf(candidate);
+				return !!child && (child.status === 'pending' || child.status === 'interrupted');
+			});
+		if (!link) return { success: false, content: '没有找到可恢复的子 Agent（没有 pending / interrupted 的子会话）' };
+		const target = this.childInstanceOf(link);
+		if (!target) return { success: false, content: `子会话 ${link.childConversationId} 不存在或还没有根实例` };
 
-		this.childLink.set(target.agentInstanceId, { parentAgentInstanceId: parent.agentInstanceId, callId, toolName });
+		const resumed = hooks.resume({
+			childConversationId: link.childConversationId,
+			userMessage: '[来自父 Agent] 你此前的执行被中断 / 挂起。请基于已有工作记录继续，完成此前的任务；完成后调用 finish 提交总结。',
+			depthOffset: parent.depth + 1,
+			modeId: this.mode.id,
+			vars: snapshot(this.vars),
+			model: snapshot(this.model),
+			runningDir: this.runningDir,
+		});
+		if (!resumed.ok) return { success: false, content: resumed.error ?? '恢复子会话失败' };
+
+		this.recordChildLink({ ...link, callId, toolName, createdAt: now() });
 		parent.pendingCallIds = Array.from(new Set([...(parent.pendingCallIds ?? []), callId]));
 		parent.status = 'pending';
-
-		target.status = 'running';
-		target.interruptReason = undefined;
-		target.lastUpdatedAt = now();
+		parent.lastUpdatedAt = now();
 		this.persist();
-		this.enterLoop(target.agentInstanceId, 'resume');
 
 		return {
 			success: true,
-			content: `已恢复子 Agent [${target.agentId}] agentInstanceId=${target.agentInstanceId}（**未完成**，完成后会把总结回填到这里）`,
-			structured: { agentInstanceId: target.agentInstanceId, status: 'pending' },
+			content: `已恢复子 Agent [${link.agentId}] ${link.agentName}（conversationId=${link.childConversationId}，**未完成**，完成后会把总结回填到这里）`,
+			structured: { childConversationId: link.childConversationId, childAgentInstanceIds: [link.childAgentInstanceId], status: 'pending' },
 			control: { kind: 'await_child' } satisfies ToolControl,
 		};
 	}
@@ -1205,45 +1273,52 @@ export class AgentRunner {
 		followUp: string,
 		toolName: string,
 	): ToolResult {
-		const target = this.findInstance(targetId);
-		if (!target) return { success: false, content: `找不到子实例 ${targetId}` };
+		const hooks = this.options.childRuns;
+		if (!hooks) return { success: false, content: '子会话编排钩子未注入，无法唤醒子 Agent' };
+		const link = this.findChildLink(targetId);
+		if (!link) return { success: false, content: `找不到子 Agent ${targetId}（没有对应的委托记录）` };
+		const target = this.childInstanceOf(link);
+		if (!target) return { success: false, content: `子会话 ${link.childConversationId} 不存在或还没有根实例` };
 		if (!isTerminal(target.status)) return { success: false, content: `子 Agent ${targetId} 还没结束，不能「重新唤醒」` };
-		if (this.busy.has(targetId)) return { success: false, content: `子 Agent ${targetId} 正在运行中` };
 
-		target.messages.push(message({
-			role: 'system',
-			content: `本 Agent 被父 Agent 重新唤醒。此前的工作记录仍然有效，请在此基础上继续。`,
-		}));
-		target.messages.push(message({ role: 'user', content: `[来自父 Agent 的任务]\n${followUp}` }));
-		target.task = followUp;
-		target.status = 'running';
-		target.interruptReason = undefined;
-		target.lastUpdatedAt = now();
+		const resumed = hooks.resume({
+			childConversationId: link.childConversationId,
+			userMessage: `[来自父 Agent 的任务]\n${followUp}`,
+			wakeUp: true,
+			depthOffset: parent.depth + 1,
+			modeId: this.mode.id,
+			vars: snapshot(this.vars),
+			model: snapshot(this.model),
+			runningDir: this.runningDir,
+		});
+		if (!resumed.ok) return { success: false, content: resumed.error ?? '唤醒子会话失败' };
 
-		this.childLink.set(targetId, { parentAgentInstanceId: parent.agentInstanceId, callId, toolName });
+		this.recordChildLink({ ...link, callId, toolName, task: followUp, createdAt: now() });
 		parent.pendingCallIds = Array.from(new Set([...(parent.pendingCallIds ?? []), callId]));
 		parent.status = 'pending';
+		parent.lastUpdatedAt = now();
 		this.persist();
-		this.enterLoop(targetId, 'resume');
 
 		return {
 			success: true,
-			content: `已重新唤醒子 Agent [${target.agentId}] agentInstanceId=${targetId}（**未完成**，完成后会把总结回填到这里）`,
-			structured: { agentInstanceId: targetId, status: 'pending' },
+			content: `已重新唤醒子 Agent [${link.agentId}] ${link.agentName}（conversationId=${link.childConversationId}，**未完成**，完成后会把总结回填到这里）`,
+			structured: { childConversationId: link.childConversationId, childAgentInstanceIds: [link.childAgentInstanceId], status: 'pending' },
 			control: { kind: 'await_child' } satisfies ToolControl,
 		};
 	}
 
 	/**
 	 * ask_child：单向一次性 LLM 请求。
-	 * 不写目标实例的 messages / status / ctx。
+	 * 读子会话的消息历史（附件也从子会话目录读），不写目标会话的 messages / status / ctx。
 	 */
 	private async primitiveAskChild(asker: AgentInstance, targetId: string, question: string): Promise<ToolResult> {
-		const target = this.findInstance(targetId);
-		if (!target) return { success: false, content: `找不到子实例 ${targetId}` };
+		const link = this.findChildLink(targetId);
+		if (!link) return { success: false, content: `找不到子 Agent ${targetId}（没有对应的委托记录）` };
+		const target = this.childInstanceOf(link);
+		if (!target) return { success: false, content: `子会话 ${link.childConversationId} 不存在或还没有根实例` };
 
 		// 去掉首条 system，其余全带上（uiOnly 条目由 toLlmMessages 滤掉）
-		const history = toLlmMessages(target.messages.filter((_, index) => index !== 0), { conversationId: this.conversationId, supportsImage: this.model?.supportsImage, supportsVideo: this.model?.supportsVideo, supportsAudio: this.model?.supportsAudio });
+		const history = toLlmMessages(target.messages.filter((_, index) => index !== 0), { conversationId: link.childConversationId, supportsImage: this.model?.supportsImage, supportsVideo: this.model?.supportsVideo, supportsAudio: this.model?.supportsAudio });
 
 		const prompt = `${ASK_CHILD_FIXED_PROMPT}\n\n# 提问\n${question}`;
 		try {
@@ -1267,15 +1342,64 @@ export class AgentRunner {
 				},
 			);
 			this.chargeSubLlm(asker, result, { purpose: 'ask_child', agentInstanceRound: asker.rounds });
-			this.emitEvent(asker, 'system', { kind: 'ask_child', targetAgentInstanceId: targetId, question, answer: result.text });
+			this.emitEvent(asker, 'system', { kind: 'ask_child', targetAgentInstanceId: link.childAgentInstanceId, question, answer: result.text });
 			return {
 				success: true,
 				content: result.text || '(没有回答)',
-				structured: { agentInstanceId: targetId, agentName: target.agentName },
+				structured: { childConversationId: link.childConversationId, agentInstanceId: link.childAgentInstanceId, agentName: target.agentName },
 			};
 		} catch (e) {
 			return { success: false, content: `ask_child 失败: ${(e as Error).message}` };
 		}
+	}
+
+	/**
+	 * 子会话进入终态时由 runManager 调用：把总结回填到对应的 delegate / resume 工具调用。
+	 *
+	 * - callId 还在 pending 里 → 走 resolvePendingCall（与 ask_user 同一条路）+ 唤醒父实例；
+	 * - 已不在 pending（用户新发言作废了等待）→ 只把真实结局补进记录，不驱动任何重入。
+	 */
+	resolveChildConversation(childConversationId: string, outcome: { status: AgentInstanceStatus; summary: string }): void {
+		const link = (this.ctx.childLinks ?? []).findLast((candidate) => candidate.childConversationId === childConversationId);
+		if (!link) return;
+
+		const success = outcome.status === 'succeeded';
+		const summary = outcome.summary || '(无总结)';
+		const finalResult: ToolResult = {
+			success,
+			content: `## [${link.agentId}] ${link.agentName}（${outcome.status}）\n${summary}`,
+			structured: { childConversationId, childAgentInstanceIds: [link.childAgentInstanceId], status: 'done' },
+			...(success ? {} : { error: summary }),
+		};
+
+		const waiting = Object.values(this.ctx.agentInstances).find((instance) => (instance.pendingCallIds ?? []).includes(link.callId));
+		if (waiting) {
+			// ⚠️ 先写 ctx 再发事件：`tool_end` 要带这条结果的 id
+			const entry = this.resolvePendingCall(waiting, link.callId, finalResult, null);
+			this.emitStream({
+				type: 'tool_end',
+				agentInstanceId: waiting.agentInstanceId,
+				messageId: entry.id,
+				callId: link.callId,
+				toolName: link.toolName,
+				result: finalResult,
+			});
+			this.maybeReenter(waiting.agentInstanceId, 'delegate_return');
+		} else {
+			const holder = Object.values(this.ctx.agentInstances).find((instance) => instance.messages.some((m) => m.role === 'tool' && m.toolCallId === link.callId));
+			if (holder) {
+				const entry = this.writeToolResult(holder, link.callId, finalResult);
+				this.emitStream({
+					type: 'tool_end',
+					agentInstanceId: holder.agentInstanceId,
+					messageId: entry.id,
+					callId: link.callId,
+					toolName: link.toolName,
+					result: finalResult,
+				});
+			}
+		}
+		this.persist();
 	}
 
 	// #endregion
@@ -1506,7 +1630,7 @@ export class AgentRunner {
 			return null;
 		}
 
-		this.handleChildTerminal(instance);
+		// 旧架构遗留的 ctx 内子实例：新架构一个 ctx 只有根实例，子会话的终态通知由 runManager 在会话层面处理
 		this.persist();
 		return null;
 	}
@@ -1571,7 +1695,7 @@ export class AgentRunner {
 	/**
 	 * 回填一个挂起中的 tool call：写终态结果 → 从 pending 摘掉 → 清掉挂起原因。
 	 *
-	 * 等用户（answerToolCall）与等子 Agent（handleChildTerminal）走的是同一条路，
+	 * 等用户（answerToolCall）与等子会话（resolveChildConversation）走的是同一条路，
 	 * 只有「回填完之后要不要重入」不一样，由 `nextTrigger` 决定（传 null = 不在这里重入）。
 	 *
 	 * @returns 那条工具结果条目（把它的 `id` 塞进 `tool_end` 事件，前端就能直接认领）
@@ -1582,39 +1706,6 @@ export class AgentRunner {
 		const entry = this.writeToolResult(instance, callId, result);
 		if (nextTrigger) this.maybeReenter(instance.agentInstanceId, nextTrigger);
 		return entry;
-	}
-
-	/** 子实例进入终态：把总结直接回填给父实例的 delegate / resume 工具调用，并唤醒父实例 */
-	private handleChildTerminal(child: AgentInstance): void {
-		const link = this.childLink.get(child.agentInstanceId);
-		if (!link) return;
-
-		const parent = this.findInstance(link.parentAgentInstanceId);
-		if (!parent) return;
-
-		const summary = child.summaries?.[child.summaries.length - 1] ?? child.interruptReason ?? '(无总结)';
-		const finalResult: ToolResult = {
-			success: true,
-			content: `## [${child.agentId}] ${child.agentName}（${child.status}）\n${summary}`,
-			structured: { childAgentInstanceIds: [child.agentInstanceId], status: 'done' },
-		};
-		// ⚠️ 先写 ctx 再发事件：`tool_end` 要带这条结果的 id
-		const entry = this.resolvePendingCall(parent, link.callId, finalResult, null);
-		this.emitStream({
-			type: 'tool_end',
-			agentInstanceId: parent.agentInstanceId,
-			messageId: entry.id,
-			callId: link.callId,
-			toolName: link.toolName,
-			result: finalResult,
-		});
-
-		if (parent.status === 'pending') {
-			parent.status = 'running';
-			parent.lastUpdatedAt = now();
-		}
-		this.maybeReenter(parent.agentInstanceId, 'delegate_return');
-		this.persist();
 	}
 
 	/**
@@ -1642,7 +1733,7 @@ export class AgentRunner {
 		this.liveOutput.clear();
 	}
 
-	/** 标记实例为已中断，更新状态、触发事件、（如果自己是子实例）处理结束事件 */
+	/** 标记实例为已中断，更新状态、触发事件（子会话的终态通知由 runManager 在 waitDone 之后处理） */
 	private markInterrupted(instance: AgentInstance, reason: string): void {
 		// cancel() 已同步把实例标成 interrupted 并落了「用户取消」系统事件；
 		// 紧接着 agentLoop 捕获 AbortError 会再走到这里，必须跳过，否则界面出现两条「用户取消」。
@@ -1652,7 +1743,6 @@ export class AgentRunner {
 		instance.messages.push(noticeEntry(reason));
 		instance.lastUpdatedAt = now();
 		this.emitStream({ type: 'agent_end', agentInstanceId: instance.agentInstanceId, status: 'interrupted' });
-		this.handleChildTerminal(instance);
 		this.persist();
 	}
 
@@ -1698,9 +1788,20 @@ export class AgentRunner {
 	private buildPromptContext(instance: AgentInstance, tools: AgentTool[]): import('./prompt').PromptContext {
 		const def = this.getAgentDefinitionByInstance(instance);
 		this.syncBackgroundTasks();
-		const children = instance.childAgentInstanceIds
+		// 子实例清单 = 旧架构遗留的 ctx 内子实例 + 新架构的子会话根实例（跨会话读 ctx）。
+		// 同一个子会话被多次唤醒时只取最近一条链接，避免名册里重复出现。
+		const legacyChildren = instance.childAgentInstanceIds
 			.map((id) => this.findInstance(id))
 			.filter((c): c is AgentInstance => !!c);
+		const seenConversations = new Set<string>();
+		const conversationChildren: AgentInstance[] = [];
+		for (const link of [...(this.ctx.childLinks ?? [])].reverse()) {
+			if (seenConversations.has(link.childConversationId)) continue;
+			seenConversations.add(link.childConversationId);
+			const child = this.childInstanceOf(link);
+			if (child) conversationChildren.push(child);
+		}
+		const children = [...legacyChildren, ...conversationChildren.reverse()];
 		const unfinished = children.filter((c) => c.status === 'pending' || c.status === 'interrupted' || c.status === 'running');
 
 		const limits = this.getModeLimits();
@@ -1822,6 +1923,7 @@ function emptyCtx(conversationId: string, modeId: string): AgentCtx {
 		modeId,
 		rootAgentInstanceId: '',
 		agentInstances: {},
+		childLinks: [],
 		events: [],
 		todoList: '',
 		budget: { total: 200, spent: 0 },

@@ -1,6 +1,6 @@
 {
 	"name": "mindthegap-harness",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"type": "module",
 	"description": "MindTheGap-Harness — AI Coding 桌面应用",
 	"packageManager": "pnpm@8.15.9",
