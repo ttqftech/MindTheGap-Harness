@@ -289,7 +289,7 @@ function mergeTokens(prev: TokenUsage | undefined, usage: TokenUsage): TokenUsag
 	};
 }
 
-function buildUsageEntry(result: { usage: TokenUsage; logId: string; seq: number; durationMs: number; modelId: string }, meta: { purpose: string; agentInstanceRound?: number }): UsageEntry {
+function buildUsageEntry(result: { usage: TokenUsage; logId: string; seq: number; durationMs: number; firstChunkMs?: number; modelId: string }, meta: { purpose: string; agentInstanceRound?: number }): UsageEntry {
 	return {
 		seq: result.seq,
 		round: meta.agentInstanceRound,
@@ -301,6 +301,7 @@ function buildUsageEntry(result: { usage: TokenUsage; logId: string; seq: number
 		cached: result.usage.inputCached,
 		total: result.usage.total,
 		durationMs: result.durationMs,
+		firstChunkMs: result.firstChunkMs,
 	};
 }
 
@@ -866,6 +867,7 @@ export class AgentRunner {
 				agentName: instance.agentName,
 				depth: instance.depth,
 				durationMs: result.durationMs,
+				firstChunkMs: result.firstChunkMs,
 				model: result.modelId,
 			});
 			this.emitEvent(instance, 'assistant_message', { text: result.text, toolCallIds: result.toolCalls.map((t) => t.id) });
@@ -1052,7 +1054,7 @@ export class AgentRunner {
 
 	// #region 编排原语实现
 
-	private chargeSubLlm(instance: AgentInstance, result: { usage: TokenUsage; logId: string; seq: number; durationMs: number; modelId: string }, meta?: { purpose?: string; agentInstanceRound?: number }): void {
+	private chargeSubLlm(instance: AgentInstance, result: { usage: TokenUsage; logId: string; seq: number; durationMs: number; firstChunkMs?: number; modelId: string }, meta?: { purpose?: string; agentInstanceRound?: number }): void {
 		instance.llmCalls += 1;
 		instance.tokens = mergeTokens(instance.tokens, result.usage);
 		const lastAssistant = instance.messages.findLast((m) => m.role === 'assistant');
@@ -1072,6 +1074,7 @@ export class AgentRunner {
 			agentName: instance.agentName,
 			depth: instance.depth,
 			durationMs: result.durationMs,
+			firstChunkMs: result.firstChunkMs,
 			model: result.modelId,
 		});
 	}
@@ -1687,6 +1690,7 @@ export class AgentRunner {
 			agentName: instance.agentName,
 			depth: instance.depth,
 			durationMs: result.durationMs,
+			firstChunkMs: result.firstChunkMs,
 			model: result.modelId,
 		});
 		return { text: result.text, usageEntry };

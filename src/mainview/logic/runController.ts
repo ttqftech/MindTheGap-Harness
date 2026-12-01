@@ -249,6 +249,7 @@ function applyEvent(draft: OverlayCtx, event: AgentStreamEvent): void {
 				cached: event.tokens.inputCached,
 				total: event.tokens.total,
 				durationMs: event.durationMs ?? 0,
+				firstChunkMs: event.firstChunkMs,
 			};
 			// 反思的账记在那条 reflection 条目上，其余记在产生它的 assistant 条目上
 			const isReflection = event.purpose === 'reflection';
@@ -444,6 +445,7 @@ function seedUserMessage(conversationId: string, text: string): void {
 	if (!rootId) return;
 	overlayActions.produce(conversationId, (draft) => {
 		const instance = draft.instances[rootId] ?? (draft.instances[rootId] = { messages: [] });
+		draft.meta[rootId] = { ...(draft.meta[rootId] ?? {}), status: 'running' };	// 按下发送的这一刻就切 running：等 agent_start 回来之前，committed ctx 仍是上一轮的`succeeded`，组标题会短暂显示「已完成」。agent_start 到达时会用完整 meta 覆盖它。
 		const tail = instance.messages[instance.messages.length - 1];
 		if (tail?.role === 'user' && tail.content === text) return;
 		// 这里是前端唯一还会自己取时间的地方：它是「用户按下发送」这一刻，后端此刻还没有任何事件能对上它。

@@ -500,6 +500,7 @@ export interface UsageEntry {
 	cached?: number;
 	total?: number;
 	durationMs: number;
+	firstChunkMs?: number;			// 从请求发出到第一个 chunk 到达（等待首字节）；老会话 / 没收到 chunk 的请求没有这个值
 	/** agentLoop 本段的小计不落盘：由前端按区间对 usage 条目求和 */
 }
 
@@ -727,6 +728,7 @@ export type AgentStreamEvent = StreamEventBase & (
 		agentName?: string;
 		depth?: number;
 		durationMs?: number;
+		firstChunkMs?: number;	// TTFT：让在飞 overlay 也能拆出「等待首字节 / 生成输出」，不必等 run 结束重拉 ctx
 		model?: string;
 	}
 	| { type: 'error'; agentInstanceId?: string; message: string }

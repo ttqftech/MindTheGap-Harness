@@ -53,14 +53,16 @@ export interface LlmCallResult {
 	logId: string;
 	seq: number;
 	durationMs: number;
+	/** 等待首字节；`callLlm` 在 wrappedOnChunk 里已经算好，和 requestLog 里那个是同一个值 */
+	firstChunkMs?: number;
 	modelId: string;
 }
 
 /**
- * 解析层的产出：`logId` / `seq` / `durationMs` / `modelId` 由 `callLlm` 在返回处统一补齐
+ * 解析层的产出：`logId` / `seq` / `durationMs` / `firstChunkMs` / `modelId` 由 `callLlm` 在返回处统一补齐
  * （只有它才知道这些元信息），三个 `stream*` 与两个 `parse*` 都不碰。
  */
-export type ParsedLlmResult = Omit<LlmCallResult, 'logId' | 'seq' | 'durationMs' | 'modelId'>;
+export type ParsedLlmResult = Omit<LlmCallResult, 'logId' | 'seq' | 'durationMs' | 'firstChunkMs' | 'modelId'>;
 
 export interface LlmRequest {
 	config: ModelConfig;
@@ -1072,6 +1074,7 @@ export async function callLlm(req: LlmRequest, meta: LlmCallMeta): Promise<LlmCa
 			logId,
 			seq,
 			durationMs: Date.now() - startedAt,
+			firstChunkMs,
 			modelId: config.modelId,
 		};
 	} catch (e) {

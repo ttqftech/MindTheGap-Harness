@@ -795,11 +795,17 @@ export function mergeOverlayCtx(ctx: AgentCtx | null | undefined, overlay: Overl
 	const agentInstances: Record<string, AgentInstance> = { ...base.agentInstances };
 	for (const [id, delta] of Object.entries(overlay.instances)) {
 		const committed = agentInstances[id];
+		const meta = overlay.meta[id];
 		agentInstances[id] = committed
-			// 实例已存在：保留已有字段，将增量消息追加到已有消息列表末尾（跳过已持久化的重复消息）
-			? { ...committed, messages: [...committed.messages, ...dedupOverlayMessages(committed.messages, delta.messages)] }
+			// 实例已存在：保留已有字段，将增量消息追加到已有消息列表末尾（跳过已持久化的重复消息）。
+			// ⚠️ 状态必须让在飞的 meta 覆盖：因为新一轮发言时前端不会重拉 ctx
+			? {
+				...committed,
+				...(meta?.status ? { status: meta.status } : {}),
+				messages: [...committed.messages, ...dedupOverlayMessages(committed.messages, delta.messages)],
+			}
 			// 实例不存在（首次出现）：用 overlay.meta 中的展示信息创建空实例，再填入增量消息
-			: createEmptyAgentInstance(base, id, overlay.meta[id] ?? {}, delta.messages);
+			: createEmptyAgentInstance(base, id, meta ?? {}, delta.messages);
 	}
 
 	// 根实例 id 取值顺序：ctx 已提交的 → overlay 记下的 → 推断
