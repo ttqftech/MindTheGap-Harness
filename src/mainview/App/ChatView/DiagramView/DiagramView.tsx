@@ -8,30 +8,23 @@
  */
 
 import { Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from 'solid-js';
-import {
-	state as appState,
-	getActiveConversation, getOverlay, getStreamTick, resolveConversationCtx,
-} from '@mainview/stores';
+import { Portal } from 'solid-js/web';
+import { state as appState, getActiveConversation, getOverlay, getStreamTick, resolveConversationCtx } from '@mainview/stores';
 import { diffRenderTree, foldCtxToRenderTree, mergeOverlayCtx, type RenderAgentNode } from '@mainview/logic/projection';
 import { showMenu, type MenuItem } from '@mainview/bridges/ffboxBridge';
 import { copyText, showRequestDetailMsgbox } from '../RenderTree/requestDetail';
+import { STATUS_LABEL as AGENT_STATUS_LABEL } from '../RenderTree/shared';
 import styles from './DiagramView.module.css';
-import {
-	blockRect, buildTimelineModel, fmtClock, fmtDuration, groupRect, SLOT_WIDTH,
-	type AxisMode, type TimelineBlock, type TimelineGroup,
-} from './timeline';
+import { buildTimelineModel, fmtClock, fmtDuration, type AxisMode, type TimelineBlock, type TimelineGroup } from './timeline';
 
-/** 左侧轨道名列固定宽度；所有轨道的块区左边缘都对齐在它之后，坐标系才能全局共用 */
-const LABEL_WIDTH = 172;
-/** 缩略图选区最多能把主视图放大到几倍 */
-const MAX_ZOOM = 10;
-/** 缩略图绘图区高度（CSS 里 .overview-plot 的 height 必须与它一致） */
-const OVERVIEW_HEIGHT = 58;
-/** 坐标轴切换的选项；ffbox-radio-list 的 item 用 caption 当显示文本 */
-const AXIS_OPTIONS = [
-	{ value: 'real', caption: '现实时间' },
-	{ value: 'sequence', caption: '事件次序' },
-];
+const LABEL_WIDTH = 172;	// 左侧轨道名列固定宽度；所有轨道的块区左边缘都对齐在它之后，坐标系才能全局共用
+const MAX_ZOOM = 10;	// 缩略图选区最多能把主视图放大到几倍
+const OVERVIEW_HEIGHT = 58;	// 缩略图绘图区高度（CSS 里 .overview-plot 的 height 必须与它一致）
+const PX_PER_SLOT = 46;	// 事件次序模式：一个事件槽的基准宽度
+const TARGET_AXIS_PX = 900;	// 现实时间模式：活跃轴大致铺到这么宽，再按上下限夹住 px/ms
+const MIN_PX_PER_MS = 0.002;	// 2px/s
+const MAX_PX_PER_MS = 0.12;	// 120px/s
+const EDGE_PX = 24;	// 轴尾留白
 
 const KIND_LABEL: Record<TimelineBlock['kind'], string> = {
 	user: '用户发言',
@@ -47,12 +40,14 @@ const KIND_LABEL: Record<TimelineBlock['kind'], string> = {
 /**
  * 递归组件需要的响应式入口打包成一份常量对象传下去。
  * 里面全是 accessor / 回调，本身不参与 diff —— 折叠态、坐标轴切换都只改 signal。
- * `width` 已经是缩放后的像素宽度，`zoom` 用来把模型里的逻辑 x 坐标换算成显示坐标。
+ * `width` 已经是缩放后的像素宽度；`rect` / `span` 给的是基准 px（1:1），显示时再乘 `zoom`。
  */
 interface ViewContext {
 	mode: () => AxisMode;
 	width: () => number;
 	zoom: () => number;
+	rect: (block: TimelineBlock) => { left: number; width: number };
+	span: (group: TimelineGroup) => { left: number; width: number };
 	collapsed: () => Set<string>;
 	toggle: (key: string) => void;
 	hover: (block: TimelineBlock, event: MouseEvent) => void;
@@ -63,9 +58,7 @@ interface ViewContext {
 /**
  * 一个 Agent 实例 = 一组轨道 + 它下方若干子 Agent 组；点组标题整组折叠。
  *
- * ⚠️ 这里一律用 `<Index>`，不能用 `<For>`：`buildTimelineModel()` 没有 diff 层，每个 SSE chunk
- *    都会产出一批全新的 TimelineBlock 对象。`<For>` 按引用比对会把整片 DOM 拆掉重建 ——
- *    肉眼表现就是悬浮在块上时 hover 过渡不停重播、悬浮卡片被 mouseleave 清掉。
+ * ⚠️ 这里一律用 `<Index>`，不能用 `<For>`：`buildTimelineModel()` 没有 diff 层，每个 SSE chunk 都会产出一批全新的 TimelineBlock 对象。`<For>` 按引用比对会把整片 DOM 拆掉重建。
  *    `<Index>` 按位置复用 DOM，值通过 accessor 读，只有真正变化的表达式更新。
  */
 function GroupSection(props: { group: TimelineGroup; ctx: ViewContext }): JSX.Element {
@@ -73,25 +66,18 @@ function GroupSection(props: { group: TimelineGroup; ctx: ViewContext }): JSX.El
 	//    把它缓存成普通常量会让轨道数量 / 块永远停在第一次打开视图的那棵树。
 	const group = () => props.group;
 	const isCollapsed = () => props.ctx.collapsed().has(group().key);
-	const span = () => groupRect(group(), props.ctx.mode());
+	const span = () => props.ctx.span(group());
 
 	return (
 		<div class={styles.group} data-depth={group().depth}>
-			<div class={styles.header} onclick={() => props.ctx.toggle(group().key)} title="点击折叠 / 展开这一组轨道">
-				<div class={styles.label} style={{ 'padding-left': `${8 + group().depth * 14}px` }}>
+			<div class={styles.header} onclick={() => props.ctx.toggle(group().key)} title="点击折叠 / 展开">
+				<div class={styles.label} style={{ 'padding-left': `${8 + group().depth * 10}px` }}>
 					<span class={styles.chevron}>{isCollapsed() ? '▸' : '▾'}</span>
-					<span class={styles.icon}>{group().depth === 0 ? '🧭' : '🤖'}</span>
 					<span class={styles.name}>{group().label}</span>
-					<span class={styles.status} data-status={group().status}>{group().status}</span>
-					<Show when={isCollapsed()}>
-						<span class={styles.folded}>{group().rows.length} 条轨道已折叠</span>
-					</Show>
+					<span class={styles.status} data-status={group().status}>{AGENT_STATUS_LABEL[group().status] ?? group().status}</span>
 				</div>
 				<div class={styles.span} style={{ width: `${props.ctx.width()}px` }}>
-					<div
-						class={styles.bar}
-						style={{ left: `${span().left * props.ctx.zoom()}px`, width: `${span().width * props.ctx.zoom()}px` }}
-					/>
+					<div class={styles.bar} style={{ left: `${span().left * props.ctx.zoom()}px`, width: `${span().width * props.ctx.zoom()}px` }} />
 				</div>
 			</div>
 
@@ -107,8 +93,8 @@ function GroupSection(props: { group: TimelineGroup; ctx: ViewContext }): JSX.El
 							<div class={styles.lane} style={{ width: `${props.ctx.width()}px`, '--lane-color': row().color }}>
 								<Index each={row().blocks}>
 									{(block) => {
-										const rect = () => blockRect(block(), props.ctx.mode());
-										// 现实时间下把有耗时的调用块（含反思）按「等待首字节 / 生成输出」拆成两段；老会话没有 firstChunkAt 就不画
+										const rect = () => props.ctx.rect(block());
+										// 现实时间下把有耗时的调用块（含反思）按「等待首字节 / 生成输出」拆成两段
 										const waitPct = (): number => {
 											const b = block();
 											if (b.firstChunkAt === undefined || b.endAt <= b.startAt) return 0;
@@ -123,7 +109,7 @@ function GroupSection(props: { group: TimelineGroup; ctx: ViewContext }): JSX.El
 												data-status={block().status}
 												style={{
 													left: `${rect().left * props.ctx.zoom()}px`,
-													width: `${rect().width * props.ctx.zoom()}px`,
+													width: block().timed ? `${rect().width * props.ctx.zoom()}px` : ``,
 													'--block-color': row().color,
 												}}
 												onmousemove={(event) => props.ctx.hover(block(), event)}
@@ -223,8 +209,36 @@ export default function DiagramView(): JSX.Element {
 		const state = hover();
 		return state ? blockByKey().get(state.key) ?? null : null;
 	});
-	/** 逻辑宽度（模型原始坐标）；所有显示坐标 = 逻辑坐标 × zoom */
-	const totalWidth = createMemo(() => (axisMode() === 'real' ? model().widthReal : model().widthSeq));
+	/**
+	 * 现实时间轴的基准像素比例：活跃轴大致铺到 TARGET_AXIS_PX 附近，再夹住可读的上下限。
+	 * 模型只给 ms，这里是唯一把 ms 变成 px 的地方；事件次序模式则按「槽」换算。
+	 */
+	const pxPerMs = createMemo(() => {
+		const axisMs = model().axisMs;
+		if (axisMs <= 0) return MAX_PX_PER_MS;
+		return clamp(TARGET_AXIS_PX / axisMs, MIN_PX_PER_MS, MAX_PX_PER_MS);
+	});
+	/** 基准宽度（px，1:1）；所有显示坐标 = 基准坐标 × zoom */
+	const totalWidth = createMemo(() =>
+		(axisMode() === 'real' ? model().axisMs * pxPerMs() : model().totalSlots * PX_PER_SLOT) + EDGE_PX);
+
+	/**
+	 * 块 / 组的基准 px 矩形：现实时间轴按 ms 换算，事件次序轴按槽换算。
+	 * 瞬时块（!timed）返回的是「中心点」——宽度为 0，真正的可见尺寸由 CSS 的圆点样式给定，
+	 * 这样轴上的位置永远精确，不会因为最小宽度被挤偏。
+	 */
+	const rectOf = (block: TimelineBlock): { left: number; width: number } => {
+		if (axisMode() === 'real') {
+			return { left: block.axisX * pxPerMs(), width: block.axisWidth * pxPerMs() };
+		}
+		const slotLeft = block.seqStart * PX_PER_SLOT;
+		if (!block.timed) return { left: slotLeft + (block.seqSlots * PX_PER_SLOT) / 2, width: 0 };
+		return { left: slotLeft, width: block.seqSlots * PX_PER_SLOT - 6 };
+	};
+	const spanOf = (group: TimelineGroup): { left: number; width: number } => {
+		if (axisMode() === 'real') return { left: group.axisX * pxPerMs(), width: group.axisWidth * pxPerMs() };
+		return { left: group.seqStart * PX_PER_SLOT, width: group.seqSlots * PX_PER_SLOT };
+	};
 
 	/** canvas 可视的块区宽度靠 ResizeObserver 量，面板宽度变化也能跟上 */
 	const attachCanvas = (el: HTMLDivElement): void => {
@@ -407,6 +421,8 @@ export default function DiagramView(): JSX.Element {
 		mode: axisMode,
 		width: viewWidth,
 		zoom,
+		rect: rectOf,
+		span: spanOf,
 		collapsed,
 		toggle,
 		hover: (block, event) => setHover({ key: block.key, x: event.clientX, y: event.clientY }),
@@ -421,16 +437,17 @@ export default function DiagramView(): JSX.Element {
 		const result: { left: number; label: string }[] = [];
 		let lastX = -Infinity;
 		for (const segment of model().segments) {
-			if (segment.x - lastX < tickGap()) continue;
-			result.push({ left: segment.x, label: fmtClock(segment.start) });
-			lastX = segment.x;
+			const left = segment.axisStart * pxPerMs();
+			if (left - lastX < tickGap()) continue;
+			result.push({ left, label: fmtClock(segment.start) });
+			lastX = left;
 		}
 		return result;
 	});
 	const seqTicks = createMemo(() => {
-		const step = Math.max(5, Math.ceil(tickGap() / SLOT_WIDTH));
+		const step = Math.max(5, Math.ceil(tickGap() / PX_PER_SLOT));
 		return Array.from({ length: Math.ceil(model().totalSlots / step) }, (_, index) => ({
-			left: index * step * SLOT_WIDTH,
+			left: index * step * PX_PER_SLOT,
 			label: `#${index * step + 1}`,
 		}));
 	});
@@ -461,7 +478,7 @@ export default function DiagramView(): JSX.Element {
 							<div class={styles.axisSwitch}>
 								<ffbox-radio-list
 									data-direction="row"
-									prop:list={AXIS_OPTIONS}
+									prop:list={[{ value: 'real', caption: '现实时间' }, { value: 'sequence', caption: '事件次序' },]}
 									prop:value={axisMode()}
 									onchange={(event) => {
 										// 组件实际派发的 detail 是 { value, index }（类型声明写的是 string），两种都认
@@ -481,17 +498,6 @@ export default function DiagramView(): JSX.Element {
 							</div>
 						</div>
 
-						<div class={styles.legend}>
-							<Index each={model().legend}>
-								{(track) => (
-									<span class={styles.item}>
-										<span class={styles.swatch} style={{ background: track().color }} />
-										{track().label}
-									</span>
-								)}
-							</Index>
-						</div>
-
 						<div class={styles.canvas} ref={attachCanvas} onscroll={onCanvasScroll}>
 							<div class={styles.inner} style={{ width: `${LABEL_WIDTH + viewWidth()}px` }}>
 								{/* 空白时间的斜纹贯穿所有轨道，直接盖在内容之下 */}
@@ -501,7 +507,7 @@ export default function DiagramView(): JSX.Element {
 											{(gap) => (
 												<div
 													class={styles.band}
-													style={{ left: `${gap().x * zoom()}px`, width: `${gap().width * zoom()}px` }}
+													style={{ left: `${gap().axisStart * pxPerMs() * zoom()}px`, width: `${(gap().axisEnd - gap().axisStart) * pxPerMs() * zoom()}px` }}
 													title="这段会话 ctx 里没有任何事件记录（常见于 LLM 请求失败重试 / 用户离开）"
 												/>
 											)}
@@ -531,13 +537,13 @@ export default function DiagramView(): JSX.Element {
 
 						{/* 全局缩略图：所有轨道压成细线，窗口两侧手柄决定主视图的缩放与可见范围 */}
 						<div class={styles.overview}>
-							<div class={styles.head}>
+							{/* <div class={styles.head}>
 								<span class={styles.title}>全局预览</span>
 								<span class={styles.info}>
 									缩放 {zoom().toFixed(1)}× · 显示全轴 {Math.round((range().end - range().start) * 100)}% · {mini().rows.length} 条轨道
 								</span>
 								<button class={styles.reset} onClick={() => resetRange()}>全览</button>
-							</div>
+							</div> */}
 							<div
 								class={styles.plot}
 								onpointerdown={onOverviewDown}
@@ -551,7 +557,7 @@ export default function DiagramView(): JSX.Element {
 								{(row, index) => (
 									<Index each={row().blocks}>
 										{(block) => {
-											const rect = () => blockRect(block(), axisMode());
+											const rect = () => rectOf(block());
 											return (
 												<i
 													class={styles.bar}
@@ -561,6 +567,7 @@ export default function DiagramView(): JSX.Element {
 														top: `${mini().top + index * mini().rowH}px`,
 														height: `${Math.max(1, mini().rowH - 0.5)}px`,
 														background: row().color,
+														transform: block().timed ? undefined : 'translateX(-50%)',
 													}}
 												/>
 											);
@@ -580,43 +587,46 @@ export default function DiagramView(): JSX.Element {
 							</div>
 						</div>
 
-						<div class={styles.hint}>
+						{/* <div class={styles.hint}>
 							{axisMode() === 'real'
-								? '块宽 = 实际耗时（LLM 调用 / 工具调用）；用户发言、系统提醒等瞬时事件固定长度；斜纹 = 已跳过的空白时间。点组标题折叠子 Agent，悬浮看详情，右键导出日志。'
-								: '每格 = 一个事件，所有事件等宽；等待子 Agent 的块会一直延伸到子 Agent 结束。点组标题折叠子 Agent，悬浮看详情，右键导出日志。'}
+								? '块宽 = 实际耗时（LLM 调用 / 工具调用）；用户发言、系统提醒等瞬时事件画成圆点，圆心就是它发生的时刻；斜纹 = 已跳过的空白时间。点组标题折叠子 Agent，悬浮看详情，右键导出日志。'
+								: '每格 = 一个事件，所有事件等宽；瞬时事件在格子中央画成圆点，等待子 Agent 的块会一直延伸到子 Agent 结束。点组标题折叠子 Agent，悬浮看详情，右键导出日志。'}
 							{' 下方缩略图可拖两侧手柄缩放、拖窗口平移；主视图横向滚动也会同步选区。LLM 块内斜纹段 = 等待首字节（老会话无此数据）；画布竖斜纹 = ctx 无事件记录的时间，常见于失败重试 / 用户离开。'}
-						</div>
+						</div> */}
 					</>
 				)}
 			</Show>
 
+			{/* 悬浮卡片必须 Portal 到 body：.container 的 isolation:isolate 会把 z-index 锁在时间轴内部，跨到输入区就只剩 0 级 */}
 			<Show when={hoverBlock()}>
 				{(block) => (
-					<div class={styles.hoverCard} style={hoverPos()}>
-						<div class={styles.head}>
-							<span class={styles.kind}>{KIND_LABEL[block().kind]}</span>
-							<span class={styles.title}>{block().label}</span>
+					<Portal>
+						<div class={styles.hoverCard} style={hoverPos()}>
+							<div class={styles.head}>
+								<span class={styles.kind}>{KIND_LABEL[block().kind]}</span>
+								<span class={styles.title}>{block().label}</span>
+							</div>
+							<div class={styles.time}>
+								{/* 瞬时事件起止相同，只显示一个时刻，别把同一时间写两遍 */}
+								<Show
+									when={block().endAt > block().startAt}
+									fallback={`${fmtClock(block().startAt, true)} · 瞬时事件`}
+								>
+									{fmtClock(block().startAt, true)} → {fmtClock(block().endAt, true)}
+									{' · '}{fmtDuration(block().endAt - block().startAt)}
+								</Show>
+							</div>
+							<Index each={block().detail}>
+								{(row) => (
+									<div class={styles.row}>
+										<div class={styles.label}>{row().label}</div>
+										<pre class={styles.value}>{row().value}</pre>
+									</div>
+								)}
+							</Index>
+							<div class={styles.foot}>右键查看操作（复制 / 导出日志 / 折叠子 Agent）</div>
 						</div>
-						<div class={styles.time}>
-							{/* 瞬时事件起止相同，只显示一个时刻，别把同一时间写两遍 */}
-							<Show
-								when={block().endAt > block().startAt}
-								fallback={`${fmtClock(block().startAt, true)} · 瞬时事件`}
-							>
-								{fmtClock(block().startAt, true)} → {fmtClock(block().endAt, true)}
-								{' · '}{fmtDuration(block().endAt - block().startAt)}
-							</Show>
-						</div>
-						<Index each={block().detail}>
-							{(row) => (
-								<div class={styles.row}>
-									<div class={styles.label}>{row().label}</div>
-									<pre class={styles.value}>{row().value}</pre>
-								</div>
-							)}
-						</Index>
-						<div class={styles.foot}>右键查看操作（复制 / 导出日志 / 折叠子 Agent）</div>
-					</div>
+					</Portal>
 				)}
 			</Show>
 		</div>

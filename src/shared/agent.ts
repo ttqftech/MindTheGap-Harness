@@ -269,7 +269,7 @@ export interface LlmImageRef extends LlmAttachmentBase {
 
 export type ImageQuality = 'low' | 'normal' | 'original';	// 图片压缩档位：低清 = 1/4 宽高 + 长边 512（≈300 token）；普通 = 1/2 宽高 + 长边 1536（≈2000 token）；原图 = 不重编码
 export type VideoQuality = 'low' | 'normal' | 'high';	// 视频压缩档位：低清 = 1/4 + 长边 480（≈200 token/s）；普通 = 1/2 + 长边 960（≈600 token/s）；高清 = 长边 1920（≈2000 token/s）；统一按 1fps 重编码
-export type VideoCodec = 'h264' | 'h265' | 'av1' | 'h266';	// 视频编码：h266 只是设置页的彩蛋选项，后端一律拒收（见 service/media.ts）
+export type VideoCodec = 'h264' | 'h265' | 'av1' | 'h266';	// 视频编码：h266 是设置页的彩蛋（UI 弹回并提示），后端 media.ts 实际能编（libvvenc）
 
 export const IMAGE_QUALITY_VALUES: ImageQuality[] = ['low', 'normal', 'original'];
 export const VIDEO_QUALITY_VALUES: VideoQuality[] = ['low', 'normal', 'high'];

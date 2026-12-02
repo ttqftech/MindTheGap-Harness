@@ -1,5 +1,5 @@
 /**
- * 时间轴模型：把聊天视图的渲染树折成「轨道组 + 块」，并算出两套 x 坐标。
+ * 时间轴模型：把聊天视图的渲染树折成「轨道组 + 块」，并给出两套轴上的位置。
  *
  * 背景：图示模式要像视频编辑器那样按轨道看 Agent 执行过程。渲染树只有「一次 LLM 调用 = 一个块」
  *       的纵向结构，没有横向坐标、也不分轨道；子 Agent 还挂在 delegate / resume_* 的工具子块里。
@@ -7,11 +7,13 @@
  * 做法：递归遍历 `RenderAgentNode` 产出块（带真实时间起止、全局事件序号、所属轨道）。
  *       「现实时间」把所有活跃时间段拼起来、压缩中间完全没有事件的空白；
  *       「事件次序」给每个事件一个等宽槽位，delegate 块要递归到子 Agent 结束才定宽。
+ * 单位：现实时间轴一律是 ms（等效时间），事件次序轴一律是槽号 —— 模型里没有一个像素，
+ *       ms / 槽 → px 的换算全部由 DiagramView.tsx 按当前 zoom 完成。
  * 边界：纯函数，不读 store、不碰 DOM。折叠 / 悬浮 / 右键都由 DiagramView.tsx 决定。
  */
 
 import type { RenderAgentNode, RenderLlmBlock, RenderToolSub } from '@mainview/logic/projection';
-import type { UsageEntry } from '@shared/agent';
+import type { AgentInstanceStatus, UsageEntry } from '@shared/agent';
 
 // #region 类型
 
@@ -37,9 +39,10 @@ export interface TimelineBlock {
 	conversationId: string;
 	startAt: number;
 	endAt: number;
-	/** 是否随现实时间缩放宽度；用户发言 / 系统提醒这类瞬时事件为 false（固定长度） */
+	/** 是否随现实时间缩放宽度；false = 瞬时事件，视图渲染成以轴上位置为中心的圆点 */
 	timed: boolean;
-	status?: string;
+	/** 工具调用的状态（'running' | 'success' | 'error'），与 Agent 实例的 AgentInstanceStatus 不是一套词表 */
+	status?: RenderToolSub['status'];
 	detail: DetailRow[];
 	/** 右键「复制内容」的完整文本（不截断） */
 	copyText?: string;
@@ -53,9 +56,9 @@ export interface TimelineBlock {
 	seqSlots: number;
 	/** 首字节到达的绝对时刻；有值时块内画「等待首字节 / 生成输出」分界（老会话没有这个数据） */
 	firstChunkAt?: number;
-	/** 现实时间坐标：压缩空白之后的像素位置与宽度 */
-	realX: number;
-	realWidth: number;
+	/** 现实时间轴坐标：压缩空白之后的等效时刻与等效时长（单位 ms，像素换算交给视图） */
+	axisX: number;
+	axisWidth: number;
 }
 
 export interface TimelineRow {
@@ -70,35 +73,36 @@ export interface TimelineGroup {
 	key: string;
 	label: string;
 	agentName: string;
-	status: string;
+	status: AgentInstanceStatus;
 	depth: number;
 	task?: string;
 	summary?: string;
 	conversationId: string;
-	/** 该组自己的轨道（空轨道不生成） */
-	rows: TimelineRow[];
-	/** 按时间排序的块序列，全局事件序号按它分配 */
-	ordered: TimelineBlock[];
+	rows: TimelineRow[];	// 轨道（不含空轨道）
+	ordered: TimelineBlock[];	// 按时间排序的块序列，全局事件序号按它分配
 	children: TimelineGroup[];
 	spanStart: number;
 	spanEnd: number;
-	realX: number;
-	realWidth: number;
-	seqX: number;
-	seqWidth: number;
+	/** 现实时间轴：压缩空白之后的等效区间（ms） */
+	axisX: number;
+	axisWidth: number;
+	/** 事件次序轴：起始槽号与占用槽数 */
+	seqStart: number;
+	seqSlots: number;
 }
 
-/** 一段「有事件」的真实时间，段与段之间的空白会被压缩成固定宽度 */
+/** 一段「有事件」的真实时间；axisStart / axisEnd 是它在压缩轴上的等效区间（ms） */
 export interface TimeSegment {
 	start: number;
 	end: number;
-	x: number;
-	width: number;
+	axisStart: number;
+	axisEnd: number;
 }
 
+/** 一段被跳过的空白；只记它在压缩轴上的等效区间（ms） */
 export interface TimeGap {
-	x: number;
-	width: number;
+	axisStart: number;
+	axisEnd: number;
 }
 
 export interface TrackDef {
@@ -118,12 +122,11 @@ export interface TimelineModel {
 	root: TimelineGroup | null;
 	segments: TimeSegment[];
 	gaps: TimeGap[];
-	legend: TrackDef[];
-	/** 所有组的全部轨道按「组 DFS + 组内轨道顺序」摊平；缩略图始终画全量，不受折叠影响 */
-	overviewRows: OverviewRow[];
+	legend: TrackDef[];	// 图例
+	overviewRows: OverviewRow[];	// 所有组的全部轨道按「组 DFS + 组内轨道顺序」摊平；缩略图始终画全量，不受折叠影响
 	totalSlots: number;
-	widthReal: number;
-	widthSeq: number;
+	/** 现实时间轴的等效总长（ms）= 活跃时间 + 每段空档的等效时长 */
+	axisMs: number;
 	eventCount: number;
 	groupCount: number;
 	/** 墙钟总跨度（含被压缩掉的空白） */
@@ -136,21 +139,11 @@ export interface TimelineModel {
 
 // #region 常量与轨道
 
-/** 事件次序模式：一个事件一个槽，槽宽固定 */
-export const SLOT_WIDTH = 46;
-/** 现实时间模式：一段空白压缩成这么宽 */
-const GAP_WIDTH = 30;
-/** 瞬时事件在时间轴上至少占这么久，保证它不会被当成空白压掉 */
-const MIN_SPAN_MS = 900;
-/** 瞬时块的固定宽度（px），不随缩放变化 */
-const INSTANT_WIDTH = 22;
-/** 有耗时块的最小可见宽度 */
-const MIN_TIMED_WIDTH = 16;
-/** 活跃时间总量大致铺到这么宽，再按上下限夹住 scale */
-const TARGET_ACTIVE_WIDTH = 900;
-const MIN_SCALE = 0.002;	// 2px/s
-const MAX_SCALE = 0.12;		// 120px/s
-const EDGE_PADDING = 24;
+const MERGE_GAP_MS = 30000;			// 真实空档短于此就并进相邻活跃段，不为它单开一条「跳过」标记
+// const GAP_EQUIV_RATIO = 30;			// 一段空档在轴上的等效时长 = 活跃总时长的 1/30（基准宽度下约 30px）
+const GAP_EQUIV_MS = 30000;			// 一段空档在轴上的等效时长 = 活跃总时长的 1/30（基准宽度下约 30px）
+const SEGMENT_FLOOR_RATIO = 45;		// 一段活跃时间的等效时长下限 = 活跃总时长的 1/45，免得整段塌成一个点
+const INSTANT_TOOL_MS = 1;			// 工具耗时不超过这么长（finish 这类秒回工具）按瞬时事件画成圆点
 
 /**
  * 轨道定义 —— 顺序就是界面上从上到下的顺序。
@@ -316,7 +309,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 		// ① 用户发言：无耗时，固定长度
 		if (entry.type === 'user') {
 			push({
-				key: `${path}/${entry.key}`, kind: 'user', trackKey: 'user', label: '用户发言',
+				key: `${path}/${entry.key}`, kind: 'user', trackKey: 'user', label: clip(entry.content),
 				conversationId: node.conversationId,
 				startAt: entry.updatedAt, endAt: entry.updatedAt, timed: false,
 				detail: [
@@ -324,7 +317,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 					...(entry.attachments?.length ? [{ label: '附件', value: entry.attachments.map((a) => a.name).join('\n') }] : []),
 				],
 				copyText: entry.content,
-				childKeys: [], seqStart: 0, seqSlots: 1, realX: 0, realWidth: 0,
+				childKeys: [], seqStart: 0, seqSlots: 1, axisX: 0, axisWidth: 0,
 			});
 			continue;
 		}
@@ -332,12 +325,12 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 		// ② 系统事件（预算耗尽 / 用户取消 / 出错）：同样是瞬时点
 		if (entry.type === 'error') {
 			push({
-				key: `${path}/${entry.key}`, kind: 'notice', trackKey: 'notice', label: '系统提醒',
+				key: `${path}/${entry.key}`, kind: 'notice', trackKey: 'notice', label: clip(entry.message),
 				conversationId: node.conversationId,
 				startAt: entry.updatedAt, endAt: entry.updatedAt, timed: false,
 				detail: [{ label: '内容', value: clip(entry.message) }],
 				copyText: entry.message,
-				childKeys: [], seqStart: 0, seqSlots: 1, realX: 0, realWidth: 0,
+				childKeys: [], seqStart: 0, seqSlots: 1, axisX: 0, axisWidth: 0,
 			});
 			continue;
 		}
@@ -355,7 +348,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 				conversationId: node.conversationId,
 				startAt: entry.updatedAt, endAt: Math.max(entry.updatedAt, child.group.spanEnd), timed: false,
 				detail: [{ label: '子 Agent', value: `${entry.node.agentName} · ${entry.node.task ?? ''}` }],
-				childKeys: [childKey], seqStart: 0, seqSlots: 1, realX: 0, realWidth: 0,
+				childKeys: [childKey], seqStart: 0, seqSlots: 1, axisX: 0, axisWidth: 0,
 			});
 			continue;
 		}
@@ -398,7 +391,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 			childKeys: [],
 			firstChunkAt: firstChunkMs !== undefined && firstChunkMs >= 0 && firstChunkMs < durationMs
 				? llmStart + firstChunkMs : undefined,
-			seqStart: 0, seqSlots: 1, realX: 0, realWidth: 0,
+			seqStart: 0, seqSlots: 1, axisX: 0, axisWidth: 0,
 		});
 
 		// 同一次调用里的多个工具是顺序执行的，用游标把它们串起来，别都从 LLM 结束时刻起算
@@ -407,7 +400,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 			if (sub.type !== 'tool') continue;
 			const tool = sub as RenderToolSub;
 			const toolStart = Math.max(llmEnd, toolCursor);
-			let toolEnd = Math.max(toolStart + (tool.status === 'running' ? 0 : 1), tool.updatedAt);
+			let toolEnd = tool.updatedAt;
 			const childKeys: string[] = [];
 			const childNames: string[] = [];
 
@@ -426,7 +419,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 			const def = trackOfTool(tool.name);
 			const toolDetail: DetailRow[] = [
 				{ label: '工具', value: tool.name },
-				{ label: '状态', value: STATUS_LABEL[tool.status] ?? tool.status },
+				{ label: '状态', value: TOOL_STATUS_LABEL[tool.status] ?? tool.status },
 			];
 			if (tool.reason) toolDetail.push({ label: '理由', value: clip(tool.reason) });
 			if (childNames.length) toolDetail.push({ label: '等待子 Agent', value: childNames.join('\n') });
@@ -441,12 +434,12 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 				key: `${path}/${tool.key}`, kind: childKeys.length ? 'delegate' : 'tool', trackKey: def.key,
 				label: tool.name,
 				conversationId: node.conversationId,
-				startAt: toolStart, endAt: toolEnd, timed: toolEnd > toolStart,
+				startAt: toolStart, endAt: toolEnd, timed: toolEnd - toolStart > INSTANT_TOOL_MS,
 				status: tool.status,
 				detail: toolDetail,
 				copyText: tool.output || tool.args,
 				safetyLogId: tool.safetyLogId,
-				childKeys, seqStart: 0, seqSlots: 1, realX: 0, realWidth: 0,
+				childKeys, seqStart: 0, seqSlots: 1, axisX: 0, axisWidth: 0,
 			});
 		}
 	}
@@ -478,7 +471,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 		conversationId: node.conversationId,
 		rows, ordered, children,
 		spanStart, spanEnd,
-		realX: 0, realWidth: 0, seqX: 0, seqWidth: 0,
+		axisX: 0, axisWidth: 0, seqStart: 0, seqSlots: 0,
 	};
 	allGroups.push(group);
 	return { group, allBlocks, allGroups };
@@ -494,7 +487,8 @@ function firstLine(text: string): string {
 	return line.length > 26 ? `${line.slice(0, 26)}…` : line;
 }
 
-const STATUS_LABEL: Record<string, string> = {
+/** 工具调用状态 → 中文标签（'running' | 'success' | 'error'） */
+const TOOL_STATUS_LABEL: Record<string, string> = {
 	running: '执行中',
 	success: '成功',
 	error: '失败',
@@ -528,8 +522,8 @@ function assignSequence(root: TimelineGroup, byKey: Map<string, TimelineGroup>):
 			}
 			block.seqSlots = Math.max(1, cursor - block.seqStart);
 		}
-		group.seqX = groupStart * SLOT_WIDTH;
-		group.seqWidth = Math.max(SLOT_WIDTH, (cursor - groupStart) * SLOT_WIDTH);
+		group.seqStart = groupStart;
+		group.seqSlots = Math.max(1, cursor - groupStart);
 	};
 
 	walk(root);
@@ -540,103 +534,107 @@ function assignSequence(root: TimelineGroup, byKey: Map<string, TimelineGroup>):
 
 // #region 坐标：现实时间（压缩空白）
 
-interface TimeScale {
+interface TimeAxis {
 	segments: TimeSegment[];
 	gaps: TimeGap[];
-	width: number;
-	activeMs: number;
+	axisMs: number;
 	wallMs: number;
+	activeMs: number;
 	map: (t: number) => number;
 }
 
 /**
- * 把「有事件的时间」拼成连续段，段与段之间完全没有事件的时间压成固定宽度的缺口。
+ * 把「有事件的时间」拼成连续段，段与段之间的空白换成一段固定「等效时长」。
+ *
+ * 轴上的单位统一是 ms，但它是「等效时间」：真实空档不管多久都只占 `gapEquivMs`。
+ * 所以模型里没有一个像素，ms → px 只在视图里发生。
+ *
+ * 这里唯一的「地板」加在段上：一段活跃时间的等效长度不低于 `segmentFloorMs`，
+ * 否则全是瞬时事件的一段会塌成一个点、整条轴只剩空档。块自身的可见宽度不归模型管 ——
+ * 那是 CSS `min-width` 的事（见 DiagramView.module.css），和轴的缩放无关。
  *
  * 一次遍历就能知道 agentLoop 在哪儿断过：把所有块的区间按起点排序、合并重叠，
- * 剩下的空隙就是用户没发言 / Agent 没跑的空档。瞬时事件也占一小段，不会被当成空白压掉。
+ * 剩下的空隙就是用户没发言 / Agent 没跑的空档。间隔短于 `MERGE_GAP_MS` 的空隙不值得单开一条，
+ * 直接并进相邻段 —— 这里只做容差，绝不篡改任何块的 `endAt`。
  */
-function buildTimeScale(allBlocks: TimelineBlock[]): TimeScale {
+function buildTimeAxis(allBlocks: TimelineBlock[]): TimeAxis {
 	const intervals = allBlocks
 		.filter((b) => Number.isFinite(b.startAt) && b.startAt > 0)
-		.map((b) => ({ start: b.startAt, end: Math.max(b.endAt, b.startAt + MIN_SPAN_MS) }))
+		.map((b) => ({ start: b.startAt, end: Math.max(b.endAt, b.startAt) }))
 		.sort((a, b) => a.start - b.start);
 
 	const merged: { start: number; end: number }[] = [];
 	for (const interval of intervals) {
 		const last = merged[merged.length - 1];
-		if (last && interval.start <= last.end) last.end = Math.max(last.end, interval.end);
+		if (last && interval.start - last.end <= MERGE_GAP_MS) last.end = Math.max(last.end, interval.end);
 		else merged.push({ ...interval });
 	}
 
 	const activeMs = merged.reduce((sum, seg) => sum + seg.end - seg.start, 0);
 	const wallMs = merged.length ? merged[merged.length - 1].end - merged[0].start : 0;
-	const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, TARGET_ACTIVE_WIDTH / Math.max(activeMs, 1)));
+	const unitMs = activeMs > 0 ? activeMs : MERGE_GAP_MS;
+	// const gapEquivMs = unitMs / GAP_EQUIV_RATIO;
+	const gapEquivMs = GAP_EQUIV_MS;
+	const segmentFloorMs = unitMs / SEGMENT_FLOOR_RATIO;
 
 	let cursor = 0;
 	const segments: TimeSegment[] = [];
 	const gaps: TimeGap[] = [];
 	for (let i = 0; i < merged.length; i++) {
 		const seg = merged[i];
-		const segment: TimeSegment = { ...seg, x: cursor, width: (seg.end - seg.start) * scale };
-		segments.push(segment);
-		cursor += segment.width;
+		const width = Math.max(segmentFloorMs, seg.end - seg.start);
+		segments.push({ start: seg.start, end: seg.end, axisStart: cursor, axisEnd: cursor + width });
+		cursor += width;
 		if (i < merged.length - 1) {
-			gaps.push({ x: cursor, width: GAP_WIDTH });
-			cursor += GAP_WIDTH;
+			gaps.push({ axisStart: cursor, axisEnd: cursor + gapEquivMs });
+			cursor += gapEquivMs;
 		}
 	}
 
+	// 段内按各自的比例映射：被地板抬宽的段（含零时长段）内部等比拉开，段间仍是拼接
 	const map = (t: number): number => {
 		for (const segment of segments) {
-			if (t < segment.start) return segment.x;
-			if (t <= segment.end) return segment.x + (t - segment.start) * scale;
+			if (t < segment.start) return segment.axisStart;
+			if (t <= segment.end) {
+				const real = segment.end - segment.start;
+				if (real <= 0) return segment.axisStart;
+				return segment.axisStart + ((t - segment.start) / real) * (segment.axisEnd - segment.axisStart);
+			}
 		}
 		return cursor;
 	};
 
-	return { segments, gaps, width: cursor + EDGE_PADDING, activeMs, wallMs, map };
+	return { segments, gaps, axisMs: cursor, wallMs, activeMs, map };
 }
 
 // #endregion
 
-// #region 对外开放：建模型 / 取坐标
-
-/** 块在指定 x 轴模式下的矩形（视图只读这个，不自己算坐标） */
-export function blockRect(block: TimelineBlock, mode: AxisMode): { left: number; width: number } {
-	if (mode === 'real') return { left: block.realX, width: block.realWidth };
-	return { left: block.seqStart * SLOT_WIDTH, width: Math.max(INSTANT_WIDTH, block.seqSlots * SLOT_WIDTH - 6) };
-}
-
-/** 组在指定 x 轴模式下的范围条（画在组标题右侧，标出这个 Agent 覆盖了哪一段） */
-export function groupRect(group: TimelineGroup, mode: AxisMode): { left: number; width: number } {
-	return mode === 'real'
-		? { left: group.realX, width: group.realWidth }
-		: { left: group.seqX, width: group.seqWidth };
-}
+// #region 对外开放：建模型
 
 /**
  * 渲染树 → 时间轴模型。树引用不变时（投影 diff 命中）调用方连这一步都不会重跑，
  * 所以流式期间没有变化的块不会换 DOM。
+ *
+ * 模型只输出单位：现实时间轴给 ms（等效时间），事件次序轴给槽号；px 由视图换算。
  */
 export function buildTimelineModel(root: RenderAgentNode | null): TimelineModel {
 	if (!root) {
-		return { root: null, segments: [], gaps: [], legend: [], overviewRows: [], totalSlots: 0, widthReal: 0, widthSeq: 0, eventCount: 0, groupCount: 0, wallMs: 0, activeMs: 0 };
+		return { root: null, segments: [], gaps: [], legend: [], overviewRows: [], totalSlots: 0, axisMs: 0, eventCount: 0, groupCount: 0, wallMs: 0, activeMs: 0 };
 	}
 
 	const built = buildGroup(root, `agent:${root.agentInstanceId}`, 0);
 	const byKey = new Map(built.allGroups.map((g) => [g.key, g]));
 	const totalSlots = assignSequence(built.group, byKey);
-	const scale = buildTimeScale(built.allBlocks);
+	const axis = buildTimeAxis(built.allBlocks);
 
 	for (const block of built.allBlocks) {
-		block.realX = scale.map(block.startAt);
-		block.realWidth = block.timed
-			? Math.max(MIN_TIMED_WIDTH, scale.map(block.endAt) - block.realX)
-			: INSTANT_WIDTH;
+		block.axisX = axis.map(block.startAt);
+		// 瞬时块的 axisWidth 天然是 0：视图把它画成以 axisX 为中心的圆点
+		block.axisWidth = axis.map(block.endAt) - block.axisX;
 	}
 	for (const group of built.allGroups) {
-		group.realX = scale.map(group.spanStart);
-		group.realWidth = Math.max(MIN_TIMED_WIDTH, scale.map(group.spanEnd) - group.realX);
+		group.axisX = axis.map(group.spanStart);
+		group.axisWidth = axis.map(group.spanEnd) - group.axisX;
 	}
 
 	const legend: TrackDef[] = [];
@@ -661,17 +659,16 @@ export function buildTimelineModel(root: RenderAgentNode | null): TimelineModel 
 
 	return {
 		root: built.group,
-		segments: scale.segments,
-		gaps: scale.gaps,
+		segments: axis.segments,
+		gaps: axis.gaps,
 		legend,
 		overviewRows,
 		totalSlots,
-		widthReal: scale.width,
-		widthSeq: totalSlots * SLOT_WIDTH + EDGE_PADDING,
+		axisMs: axis.axisMs,
 		eventCount: built.allBlocks.length,
 		groupCount: built.allGroups.length,
-		wallMs: scale.wallMs,
-		activeMs: scale.activeMs,
+		wallMs: axis.wallMs,
+		activeMs: axis.activeMs,
 	};
 }
 

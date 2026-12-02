@@ -14,10 +14,11 @@
 	flex-direction: column;
 	width: 100%;
 	height: 100%;
-	padding: 20px 24px 12px;
+	padding: 12px 12px;
 	box-sizing: border-box;
-	overflow: hidden;
 	color: var(--fontColor);
+	overflow: hidden;
+	isolation: isolate;
 	/* ---------- 空态 ---------- */
 	> .empty {
 		display: flex;
@@ -27,9 +28,6 @@
 		height: 100%;
 		gap: 12px;
 		color: var(--fontColorMuted);
-		> .icon {
-			font-size: 46px;
-		}
 		h3 {
 			margin: 0;
 			font-size: 18px;
@@ -71,29 +69,6 @@
 			flex-wrap: wrap;
 		}
 	}
-	/* ---------- 图例 ---------- */
-	> .legend {
-		display: flex;
-		flex: 0 0 auto;
-		flex-wrap: wrap;
-		gap: 6px 14px;
-		padding: 9px 14px;
-		margin-bottom: 12px;
-		border-radius: 8px;
-		background: hwb(var(--bg95) / 1);
-		> .item {
-			display: inline-flex;
-			align-items: center;
-			gap: 6px;
-			font-size: 11px;
-			color: var(--fontColorDim);
-			> .swatch {
-				width: 11px;
-				height: 11px;
-				border-radius: 3px;
-			}
-		}
-	}
 	/* ---------- 画布：滚动 + 贯穿的空白斜纹 ---------- */
 	> .canvas {
 		flex: 1 1 auto;
@@ -101,7 +76,7 @@
 		overflow: auto;
 		border: 1px solid hwb(var(--bg90) / 1);
 		border-radius: 8px;
-		background: hwb(var(--bg95) / 1);
+		background: hwb(var(--bg98) / 1);
 		> .inner {
 			position: relative;
 			min-width: 100%;
@@ -116,12 +91,12 @@
 					position: absolute;
 					top: 0;
 					bottom: 0;
-					border-left: 1px dashed hsl(0 0% 60% / 0.35);
-					border-right: 1px dashed hsl(0 0% 60% / 0.35);
+					border-left: 1px dashed hsl(0 0% 60% / 0.15);
+					border-right: 1px dashed hsl(0 0% 60% / 0.15);
 					background: repeating-linear-gradient(
 						45deg,
 						transparent 0 4px,
-						hsl(0 0% 60% / 0.13) 4px 8px
+						hsl(0 0% 60% / 0.1) 4px 8px
 					);
 				}
 			}
@@ -146,7 +121,7 @@
 					box-sizing: border-box;
 					background: hwb(var(--bg95) / 1);
 					font-size: 11px;
-					color: var(--fontColorMuted);
+					color: var(--text-tip);
 					border-right: 1px solid hwb(var(--bg90) / 1);
 				}
 				> .scale {
@@ -159,7 +134,7 @@
 						border-left: 1px solid hsl(0 0% 60% / 0.4);
 						font-size: 10px;
 						white-space: nowrap;
-						color: var(--fontColorMuted);
+						color: var(--text-tip);
 						font-variant-numeric: tabular-nums;
 					}
 				}
@@ -232,7 +207,7 @@
 				top: 0;
 				bottom: 0;
 				box-sizing: border-box;
-				border: 1px solid hsl(200 90% 70% / 0.95);
+				/* border-top: 1px solid var(--accent); */
 				background: hsl(200 90% 70% / 0.12);
 				box-shadow: 0 0 0 1px hsl(0 0% 0% / 0.25);
 				cursor: grab;
@@ -243,15 +218,25 @@
 					position: absolute;
 					top: 0;
 					bottom: 0;
-					width: 10px;
-					background: hsl(200 90% 70% / 0.9);
-					border-radius: 2px;
+					width: 16px;
 					cursor: ew-resize;
 					&[data-side='left'] {
-						left: -5px;
+						left: -8px;
 					}
 					&[data-side='right'] {
-						right: -5px;
+						right: -8px;
+					}
+					&::after {
+						content: '';
+						position: absolute;
+						top: 12px;
+						bottom: 12px;
+						left: 5px;
+						width: 6px;
+						box-sizing: border-box;
+						background: hwb(var(--bg99) / 1);
+						border: 1.5px solid var(--accent);
+						border-radius: 3px;
 					}
 				}
 			}
@@ -265,75 +250,80 @@
 		line-height: 1.6;
 		color: var(--fontColorMuted);
 	}
-	/* ---------- 悬浮详情 ---------- */
-	> .hoverCard {
-		position: fixed;
-		z-index: 100;
-		width: 420px;
-		max-height: 60vh;
-		box-sizing: border-box;
-		padding: 12px 14px;
-		border: 1px solid hwb(var(--bg90) / 1);
-		border-radius: 10px;
-		background: hwb(var(--bg95) / 1);
-		box-shadow: 0 10px 32px hsl(0 0% 0% / 0.4);
-		overflow: hidden;
-		pointer-events: none;
-		font-size: 12px;
-		> .head {
-			display: flex;
-			align-items: center;
-			gap: 8px;
-			margin-bottom: 6px;
-			> .kind {
-				padding: 2px 7px;
-				border-radius: 8px;
-				background: hwb(var(--bg90) / 1);
-				font-size: 10px;
-				color: var(--fontColorDim);
-				white-space: nowrap;
-			}
-			> .title {
-				font-weight: 600;
-				overflow: hidden;
-				text-overflow: ellipsis;
-				white-space: nowrap;
-			}
+}
+
+/* ==========================================================================
+   悬浮详情（由 DiagramView.tsx 的 <Portal> 挂到 body）
+   背景：卡片如果仅用 position: fixed，上方的 isolation: isolated 会让 z-index 出不去层叠上下文，被 ChatView 输入区的 ctx chip / 发送按钮挡住。
+   ========================================================================== */
+.hoverCard {
+	position: fixed;
+	z-index: 10;
+	width: 420px;
+	max-height: 60vh;
+	box-sizing: border-box;
+	padding: 12px 14px;
+	border: 1px solid hwb(var(--bg90) / 1);
+	border-radius: 10px;
+	background: hwb(var(--bg99) / 1);
+	box-shadow: var(--shadow-lg);
+	overflow: hidden;
+	pointer-events: none;
+	font-size: 12px;
+	> .head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin-bottom: 6px;
+		> .kind {
+			padding: 2px 7px;
+			border-radius: 8px;
+			background: var(--bg-chip);
+			font-size: var(--fs-xxs);
+			color: var(--fontColorDim);
+			white-space: nowrap;
 		}
-		> .time {
-			margin-bottom: 8px;
-			font-size: 11px;
-			color: var(--fontColorMuted);
-			font-variant-numeric: tabular-nums;
+		> .title {
+			font-size: var(--fs-s);
+			font-weight: 600;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
-		> .row {
-			margin-bottom: 8px;
-			> .label {
-				margin-bottom: 3px;
-				font-size: 10px;
-				color: var(--fontColorMuted);
-			}
-			> .value {
-				margin: 0;
-				max-height: 130px;
-				padding: 6px 8px;
-				border-radius: 6px;
-				background: hwb(var(--bg90) / 0.55);
-				color: var(--fontColorDim);
-				font-family: inherit;
-				font-size: 11px;
-				line-height: 1.55;
-				white-space: pre-wrap;
-				word-break: break-word;
-				overflow: hidden;
-			}
+	}
+	> .time {
+		margin-bottom: 8px;
+		font-size: 11px;
+		color: var(--text-tip);
+		font-variant-numeric: tabular-nums;
+	}
+	> .row {
+		margin-bottom: 8px;
+		> .label {
+			margin-bottom: 3px;
+			font-size: var(--fs-xxs);
+			color: var(--text-tertiary);
 		}
-		> .foot {
-			padding-top: 6px;
-			border-top: 1px solid hwb(var(--bg90) / 1);
-			font-size: 10px;
-			color: var(--fontColorMuted);
+		> .value {
+			margin: 0;
+			max-height: 130px;
+			padding: 6px 8px;
+			border-radius: 6px;
+			background: var(--bg-sub1);
+			color: var(--text-primary);
+			font-family: inherit;
+			font-size: var(--fs-xs);
+			line-height: 1.55;
+			white-space: pre-wrap;
+			word-break: break-word;
+			overflow: hidden;
 		}
+	}
+	> .foot {
+		padding-top: 6px;
+		border-top: 1px solid hwb(var(--bg90) / 1);
+		font-size: 10px;
+		color: var(--text-tip);
 	}
 }
 /* ==========================================================================
@@ -350,7 +340,7 @@
 	}
 	> .header {
 		display: flex;
-		height: 32px;
+		height: 28px;
 		cursor: pointer;
 		border-top: 1px solid hwb(var(--bg90) / 1);
 		user-select: none;
@@ -370,7 +360,7 @@
 			padding-right: 8px;
 			background: hwb(var(--bg95) / 1);
 			border-right: 1px solid hwb(var(--bg90) / 1);
-			font-size: 12px;
+			font-size: var(--fs-xs);
 			overflow: hidden;
 			white-space: nowrap;
 			> .chevron {
@@ -378,30 +368,43 @@
 				width: 10px;
 				color: var(--fontColorMuted);
 			}
-			> .icon {
-				flex: 0 0 auto;
-				font-size: 12px;
-			}
 			> .name {
 				font-weight: 600;
 				overflow: hidden;
 				text-overflow: ellipsis;
 			}
+			/* 状态胶囊：走设计令牌，不再硬编码 HSL —— 固定的亮黄 / 青绿在浅色主题下对比度极低。
+			   语义与 ChatView 的 .session-status 对齐：running=accent（正在进行）、pending=success（等人动手）、
+			   failed / interrupted=danger；succeeded 主动降级成中性，别和「还在跑」抢注意力。 */
 			> .status {
+				display: inline-flex;
+				align-items: center;
 				flex: 0 0 auto;
-				padding: 1px 5px;
-				border-radius: 8px;
-				font-size: 9px;
-				text-transform: uppercase;
-				background: hsl(45 80% 50% / 0.18);
-				color: hsl(45 70% 65%);
+				height: 16px;
+				padding: 0 6px;
+				box-sizing: border-box;
+				border: 1px solid var(--accent-soft-border);
+				border-radius: var(--r-full);
+				background: var(--accent-soft);
+				color: var(--accent);
+				font-size: var(--fs-xxxs);
+				font-weight: 500;
+				line-height: 1;
+				white-space: nowrap;
+				&[data-status='pending'] {
+					border-color: hwb(300 20% 20% / 0.34);
+					background: hwb(300 20% 20% / 0.08);
+					color: hwb(300 20% 20%);
+				}
 				&[data-status='succeeded'] {
-					background: hsl(160 60% 45% / 0.18);
-					color: hsl(160 60% 65%);
+					border-color: transparent;
+					background: hwb(var(--bg90) / 1);
+					color: var(--text-tertiary);
 				}
 				&[data-status='failed'], &[data-status='interrupted'] {
-					background: hsl(0 70% 50% / 0.2);
-					color: hsl(0 70% 70%);
+					border-color: var(--danger-soft-border);
+					background: var(--danger-soft);
+					color: var(--danger);
 				}
 			}
 			> .folded {
@@ -418,6 +421,7 @@
 				position: absolute;
 				top: 15px;
 				height: 2px;
+				min-width: 2px;
 				border-radius: 2px;
 				background: hsl(275 60% 65% / 0.35);
 			}
@@ -425,7 +429,7 @@
 	}
 	> .track {
 		display: flex;
-		height: 30px;
+		height: 28px;
 		> .label {
 			position: sticky;
 			left: 0;
@@ -439,8 +443,8 @@
 			padding-right: 10px;
 			background: hwb(var(--bg95) / 1);
 			border-right: 1px solid hwb(var(--bg90) / 1);
-			font-size: 11px;
-			color: var(--fontColorDim);
+			font-size: var(--fs-xs);
+			color: var(--text-secondary);
 			overflow: hidden;
 			white-space: nowrap;
 			> .swatch {
@@ -457,7 +461,7 @@
 				margin-left: auto;
 				flex: 0 0 auto;
 				font-size: 10px;
-				color: var(--fontColorMuted);
+				color: var(--text-tip);
 				font-variant-numeric: tabular-nums;
 			}
 		}
@@ -470,44 +474,82 @@
 			border-bottom: 1px solid hwb(var(--bg90) / 0.55);
 			> .block {
 				position: absolute;
-				top: 4px;
-				height: 22px;
-				min-width: 2px;
+				/* 上下各留出「厚度」的落位：底边那条硬投影要能在 28px 轨道里放得下 */
+				top: 2px;
+				bottom: 4px;
+				/* 带时长块的最小可见长度：与时间轴的缩放无关，缩到最小时也还能看见一条。
+				   左右留白挪到 .label 上，否则 padding 会把块的实际宽度顶到 12px 以上 */
+				min-width: 26px;
 				box-sizing: border-box;
 				display: flex;
 				align-items: center;
-				padding: 0 5px;
-				border-radius: 4px;
+				padding: 0;
+				border-radius: 8px;
 				background: var(--block-color);
-				border: 1px solid hsl(0 0% 100% / 0.16);
+				border: 1px solid hsl(0 0% 100% / 0.1);
 				color: #fff;
+				box-shadow: 0 3px 0 hsl(0 0% 0% / 0.3);	/* 不支持 color-mix 的老 WebView2 退回中性暗影，形状仍然成立 */
+				box-shadow: 0 3px 0 color-mix(in srgb, var(--block-color) 74%, hsl(0 0% 0%));
 				cursor: default;
-				overflow: hidden;
+				/* overflow: hidden; */
 				white-space: nowrap;
-				transition: filter 0.12s, box-shadow 0.12s;
+				/* transition: filter 0.12s, box-shadow 0.12s, transform 0.12s; */
 				&:hover {
-					filter: brightness(1.22);
-					box-shadow: 0 0 0 1px hsl(0 0% 100% / 0.35);
+					filter: brightness(1.06);
+					/* transform: translateY(-1px); */
+					/* box-shadow: 0 4px 0 hsl(0 0% 0% / 0.3); */
+					/* box-shadow: 0 4px 0 color-mix(in srgb, var(--block-color) 74%, hsl(0 0% 0%)); */
 					z-index: 2;
 				}
+				/* &:active {
+					transform: translateY(3px);
+					box-shadow: 0 0 0 hsl(0 0% 0% / 0.3);
+					box-shadow: 0 0 0 color-mix(in srgb, var(--block-color) 74%, hsl(0 0% 0%));
+				} */
 				&[data-status='error'] {
 					outline: 2px solid hsl(0 80% 60%);
 				}
 				&[data-status='running'] {
 					border-style: dashed;
 				}
-				/* 瞬时事件：固定宽度、不随时间缩放，用圆角小胶囊区分 */
+				/* 瞬时事件：模型给的是「轴上那一个点」（left = 时间点、width = 0），
+				   这里用 min-width + translate(-50%) 把它画成圆心正好落在该点的圆点 */
 				&.instant {
-					justify-content: center;
-					padding: 0;
-					border-radius: 11px;
+					width: 80px;
+					top: 6px;
+					bottom: 6px;
+					background: linear-gradient(90deg, var(--block-color) 30%, hwb(from var(--block-color) h w b / 0) 100%);
+					border: none;
+					/* 圆点型块不是按钮：没有底边厚度，也不吃按钮的位移
+					   （transform 会新建层叠上下文，把 z-index:-1 的圆点提到渐变前面） */
+					box-shadow: none;
+					transform: none;
+					/* background: none; */
+					&::after {
+						content: '';
+						position: absolute;
+						left: 0;
+						top: 50%;
+						width: 20px;
+						height: 18px;
+						border-radius: 50%;
+						/* outline: red 1px solid; */
+						box-shadow: 0 2px 0 hsl(0 0% 0% / 0.3);
+						box-shadow: 0 2px 0 color-mix(in srgb, var(--block-color) 74%, hsl(0 0% 0%));
+						background: var(--block-color);
+						transform: translate(-50%, -50%);
+						z-index: -1;
+					}
 					> .label {
-						display: none;
+						width: 100%;
+						-webkit-mask-image: linear-gradient(90deg, var(--block-color) 30%, transparent 100%);
+						/* display: none; */
 					}
 				}
 				/* 等子 Agent 的块：半透明 + 虚线，表示这段时间其实被下方的子组填满了 */
 				&.delegate {
-					background: color-mix(in srgb, var(--block-color) 58%, transparent);
+					/* 用 background-color 而不是 background，免得把上面那层按钮渐变一起清掉 */
+					background-color: color-mix(in srgb, var(--block-color) 58%, transparent);
 					border-style: dashed;
 				}
 				/* LLM 块里的「等待首字节」段：斜纹暗化，右边界一条亮线即首字节到达时刻 */
@@ -516,16 +558,13 @@
 					top: 0;
 					bottom: 0;
 					left: 0;
-					border-right: 2px solid hsl(0 0% 100% / 0.8);
-					border-radius: 4px 0 0 4px;
-					background: repeating-linear-gradient(
-						135deg,
-						hsl(0 0% 0% / 0.3) 0 3px,
-						transparent 3px 6px
-					);
+					/* border-right: 1.5px solid hsl(0 0% 100% / 0.7); */
+					border-radius: 8px 0 0 8px;
+					background: repeating-linear-gradient( 135deg, hsl(0 0% 0% / 0.3) 0 3px, transparent 3px 6px);
 					pointer-events: none;
 				}
 				> .label {
+					padding: 0 6px;
 					font-size: 10px;
 					overflow: hidden;
 					text-overflow: ellipsis;
@@ -533,4 +572,4 @@
 			}
 		}
 	}
-}
+}
