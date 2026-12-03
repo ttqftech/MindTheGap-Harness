@@ -15,6 +15,7 @@ import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DRAFT_MEDIA_CONVERSATION_I
 import type { ServiceHealth } from '@shared/buildInfo';
 import * as agentRunner from './runner';
 import * as runManager from './runManager';
+import * as groupManager from './groupManager';
 import * as auth from './auth';
 import { getBuiltinToolNames } from './tools';
 import { normalizeSafety } from './safety';
@@ -101,8 +102,29 @@ export function broadcastAgentStream(conversationId: string, event: AgentStreamE
 	}
 }
 
-// Runner 注册表住在 runManager（跨会话编排需要它），SSE 广播从这边注入
-runManager.initRunManager({ broadcast: broadcastAgentStream });
+/**
+ * 组关系变更广播：给**所有** SSE 连接各发一份，不做用户隔离（Q9：讨论组是 conversation / agent 维度，
+ * 每个登录用户看到的都是同一份 groups.json）。同一个客户端可能订阅了多个会话，按 res 去重免得重复刷新。
+ */
+export function broadcastGroupChange(): void {
+	const payload = `data: ${JSON.stringify({ type: 'groups_changed', timestamp: Date.now() } satisfies AgentStreamEvent)}\n\n`;
+	const seen = new Set<ServerResponse>();
+	for (const clients of sseClients.values()) {
+		for (const res of clients) {
+			if (seen.has(res)) continue;
+			seen.add(res);
+			try {
+				res.write(payload);
+			} catch {
+				// 客户端已断开
+			}
+		}
+	}
+}
+
+// Runner 注册表住在 runManager（跨会话编排需要它），SSE 广播从这边注入；
+// 讨论组钩子同理由这里注入（groupManager import runManager，反向只能靠注入，避免成环）
+runManager.initRunManager({ broadcast: broadcastAgentStream, groupHooks: groupManager.groupRunHooks, onGroupChange: broadcastGroupChange });
 
 // #region 插件 / 模式
 
@@ -298,11 +320,48 @@ export function startHttpServer(options: { channel?: string } = {}) {
 
 			// #endregion
 
+			// #region 讨论组（v4）
+
+			if (req.method === 'GET' && path === '/api/groups') {
+				sendJson(res, 200, { groups: groupManager.listGroups() });
+				return;
+			}
+
+			if (req.method === 'POST' && path === '/api/groups') {
+				const body = await readBody(req);
+				const params = JSON.parse(body || '{}') as { conversationIds?: string[]; name?: string };
+				const result = groupManager.createGroup({ conversationIds: params.conversationIds ?? [], name: params.name });
+				sendJson(res, result.ok ? 200 : 400, result);
+				return;
+			}
+
+			// join / leave / dissolve / delete 都是 POST + JSON body（leave 按会话 id，其余按组 id）
+			if (req.method === 'POST' && /^\/api\/groups\/(join|leave|dissolve|delete)$/.test(path)) {
+				const action = path.slice('/api/groups/'.length);
+				const body = await readBody(req);
+				const params = JSON.parse(body || '{}') as { groupId?: string; conversationId?: string; conversationIds?: string[] };
+				let result: { ok: boolean; error?: string };
+				if (action === 'join') result = groupManager.joinToGroup(params.groupId ?? '', params.conversationIds ?? []);
+				else if (action === 'leave') result = groupManager.leaveGroup(params.conversationId ?? '');
+				else if (action === 'dissolve') result = groupManager.dissolveGroup(params.groupId ?? '');
+				else result = groupManager.deleteGroup(params.groupId ?? '');
+				sendJson(res, result.ok ? 200 : 400, result);
+				return;
+			}
+
+			// #endregion
+
 			// #region Agent 运行
 
 			if (req.method === 'POST' && path === '/api/agent/run') {
 				const body = await readBody(req);
 				const params = JSON.parse(body || '{}') as AgentRunRequest;
+				// 组内会话：发言走讨论组入口（扇出 + 轮转 / 插话），不走普通 startRun
+				if (conversations[params.conversationId]?.groupId) {
+					const result = groupManager.handleGroupRun(params);
+					sendJson(res, result.ok ? 200 : 400, result);
+					return;
+				}
 				const result = runManager.startRun(params);
 				sendJson(res, 200, result);
 				return;
@@ -570,6 +629,8 @@ export function startHttpServer(options: { channel?: string } = {}) {
 
 			if (req.method === 'DELETE' && path.startsWith('/api/conversations/')) {
 				const id = decodeURIComponent(path.slice('/api/conversations/'.length));
+				// 组侧清理赶在删除之前：删成员 → 组里摘掉 + 主会话补移除 system；删主会话 → 视同删组
+				groupManager.handleConversationDeletion(id);
 				// 级联停掉子会话的 run；子会话本身是独立会话，记录保留（侧边栏仍可见）
 				runManager.cancelRun(id);
 				// 若本会话是某父会话委托出去的子会话，赶在删除前把终态回填给父实例，

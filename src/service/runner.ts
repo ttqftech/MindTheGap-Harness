@@ -217,7 +217,7 @@ function attachmentAllowed(kind: MediaKind, opts?: { supportsImage?: boolean; su
 function toLlmMessages(entries: AgentInstanceMessage[], opts?: { conversationId?: string; supportsImage?: boolean; supportsVideo?: boolean; supportsAudio?: boolean }): LlmMessage[] {
 	const base = entries
 		.filter((m) => !m.uiOnly)
-		.map(({ id: _id, updatedAt: _updatedAt, uiOnly: _uiOnly, kind: _kind, data: _data, usages: _usages, ...rest }) => rest);
+		.map(({ id: _id, updatedAt: _updatedAt, uiOnly: _uiOnly, kind: _kind, data: _data, usages: _usages, speaker: _speaker, interjection: _interjection, ...rest }) => rest);
 	// ⚠️ 压缩必须在这里做（而不是写回 messages）：界面、落盘、sub-agent 回填都读同一份 messages，
 	// 只有「发给模型」这一份可以被裁剪。详见 compactContext 的注释。
 	// return compactContext(base);
@@ -397,9 +397,19 @@ export interface ChildRunHooks {
 	resume: (params: ChildResumeParams) => { ok: boolean; error?: string };
 }
 
+/**
+ * 讨论组钩子（由 runManager / groupManager 注入）：discussion_join / discussion_leave 工具的实现。
+ * 与 ChildRunHooks 同理 —— 组的起停要跨会话操作 Runner 注册表，runner 不能反向 import groupManager。
+ */
+export interface GroupRunHooks {
+	join: (conversationId: string, targetConversationId: string) => Promise<ToolResult>;
+	leave: (conversationId: string) => Promise<ToolResult>;
+}
+
 export interface RunnerOptions {
 	onStream?: (event: AgentStreamEvent) => void;
 	childRuns?: ChildRunHooks;
+	groupRuns?: GroupRunHooks;
 }
 
 export class AgentRunner {
@@ -417,6 +427,8 @@ export class AgentRunner {
 	private options: RunnerOptions;
 	/** 本次 run 根实例的深度起点：委托运行时 = 父 depth + 1；用户直接发言 = 0（见 AgentRunRequest.depthOffset） */
 	private depthOffset: number;
+	/** 讨论组轮次提示（「轮到你发言」）：挂在每次 LLM 请求尾部，不写进 messages；仅 runGroupTurn 设置 */
+	private groupTailPrompt = '';
 
 	private abortController = new AbortController();
 	private aborted = false;
@@ -575,29 +587,7 @@ export class AgentRunner {
 		 * 用户直接发新消息（不是回答问题）→ 本轮所有挂起的 call 一律作废。
 		 * 等用户的写成「已跳过」；等子 Agent 的不再驱动父实例（子实例跑完仍会补写结果进记录，只是没人等它了）。
 		 */
-		for (const instance of Object.values(this.ctx.agentInstances)) {
-			for (const callId of instance.pendingCallIds ?? []) {
-				if (this.pendingWait.get(callId) === 'client') {
-					const result: ToolResult = { success: true, content: '用户已跳过此提问', structured: { askUserStatus: 'skipped' as const } };
-					const skippedEntry = this.writeToolResult(instance, callId, result);
-					this.emitStream({ type: 'tool_end', agentInstanceId: instance.agentInstanceId, messageId: skippedEntry.id, callId, toolName: 'ask_user', result });
-				} else if (this.pendingWait.get(callId) === 'child') {
-					// 等子 Agent 的调用被新发言作废：回填一条「不再等待」的终态结果，
-					// 否则占位结果永远停在 pending，界面上的工具行会一直转圈。子会话本身不受影响（仍可 resume_completed_child 唤醒）。
-					const link = (this.ctx.childLinks ?? []).find((l) => l.callId === callId);
-					const result: ToolResult = {
-						success: false,
-						content: '用户已开始新一轮对话，本次委托不再等待。子会话仍保留，可用 resume_completed_child 重新唤醒。',
-						structured: { childConversationId: link?.childConversationId, status: 'done' },
-					};
-					const entry = this.writeToolResult(instance, callId, result);
-					this.emitStream({ type: 'tool_end', agentInstanceId: instance.agentInstanceId, messageId: entry.id, callId, toolName: link?.toolName ?? 'delegate', result });
-				}
-				this.pendingWait.delete(callId);
-			}
-			instance.pendingCallIds = [];
-			if (instance.status === 'pending') instance.status = 'running';
-		}
+		this.invalidatePendingCalls();
 
 		// 被中断 / 已完成的根实例：本次发言就是「唤醒它」，回到 running
 		root.status = 'running';
@@ -624,6 +614,58 @@ export class AgentRunner {
 			this.emitEvent(root, 'user_message', { content: userMessage, attachments });
 		}
 		this.enterLoop(root.agentInstanceId, 'user_message');
+	}
+
+	/** 作废所有挂起中的 call（用户新发言 / 讨论组轮次开始时调用）：等用户的记「已跳过」，等子 Agent 的记「不再等待」 */
+	private invalidatePendingCalls(): void {
+		for (const instance of Object.values(this.ctx.agentInstances)) {
+			for (const callId of instance.pendingCallIds ?? []) {
+				if (this.pendingWait.get(callId) === 'client') {
+					const result: ToolResult = { success: true, content: '用户已跳过此提问', structured: { askUserStatus: 'skipped' as const } };
+					const skippedEntry = this.writeToolResult(instance, callId, result);
+					this.emitStream({ type: 'tool_end', agentInstanceId: instance.agentInstanceId, messageId: skippedEntry.id, callId, toolName: 'ask_user', result });
+				} else if (this.pendingWait.get(callId) === 'child') {
+					// 等子 Agent 的调用被新发言作废：回填一条「不再等待」的终态结果，
+					// 否则占位结果永远停在 pending，界面上的工具行会一直转圈。子会话本身不受影响（仍可 resume_completed_child 唤醒）。
+					const link = (this.ctx.childLinks ?? []).find((l) => l.callId === callId);
+					const result: ToolResult = {
+						success: false,
+						content: '用户已开始新一轮对话，本次委托不再等待。子会话仍保留，可用 resume_completed_child 重新唤醒。',
+						structured: { childConversationId: link?.childConversationId, status: 'done' },
+					};
+					const entry = this.writeToolResult(instance, callId, result);
+					this.emitStream({ type: 'tool_end', agentInstanceId: instance.agentInstanceId, messageId: entry.id, callId, toolName: link?.toolName ?? 'delegate', result });
+				}
+				this.pendingWait.delete(callId);
+			}
+			instance.pendingCallIds = [];
+			if (instance.status === 'pending') instance.status = 'running';
+		}
+	}
+
+	/**
+	 * 讨论组：被主会话的轮转调度轮到，跑一轮发言。
+	 * 与 run() 的区别：不写 user 消息（用户发言 / 别人发言已经由 groupManager 补写进本会话的 messages），
+	 * LLM 上下文直接取自己手里那份；`tailPrompt`（「轮到你发言」提示）像 state.md 一样挂在每次请求尾部，不进消息列表。
+	 * 产出：本实例照常走 agentLoop / 工具 / endPath；发言正文由 groupManager 在终态后扇出到其他会话。
+	 */
+	async runGroupTurn(tailPrompt: string): Promise<void> {
+		this.groupTailPrompt = tailPrompt;
+		const limits = this.getModeLimits();
+		this.ctx.budget = { total: limits.totalRounds, spent: 0 };
+		for (const instance of Object.values(this.ctx.agentInstances)) instance.rounds = 0;
+		this.ctx.modeId = this.mode.id;
+
+		const root = this.ctx.agentInstances[this.ctx.rootAgentInstanceId];
+		if (!root) throw new Error('讨论组成员会话缺少根实例（入组时应已创建）');
+		root.depth = 0;
+		this.invalidatePendingCalls();
+		root.status = 'running';
+		root.interruptReason = undefined;
+		const agentDef = this.getAgentDefinitionByInstance(root);
+		root.reflectionsRemaining = agentDef.reflectionCount ?? 0;
+		root.lastUpdatedAt = now();
+		this.enterLoop(root.agentInstanceId, 'resume');
 	}
 
 	// #endregion
@@ -790,6 +832,10 @@ export class AgentRunner {
 			if (backgroundNotice) {
 				llmMessages.push({ role: 'system', content: backgroundNotice });
 				this.clearBackgroundNotices();
+			}
+			// 讨论组「轮到你发言」提示：与 state.md 同位置（请求尾部、不进消息列表），排在最后
+			if (this.groupTailPrompt) {
+				llmMessages.push({ role: 'system', content: this.groupTailPrompt });
 			}
 			instance.stateSnapshot = snapshot;
 			// 首条 system prompt 是上面才写进 messages[0] 的（模板 + 变量 + 工具描述，往往几千 token）。
@@ -988,6 +1034,12 @@ export class AgentRunner {
 				readTodoList: () => this.ctx.todoList || '',
 				writeTodoList: (op) => this.applyTodoListOp(op),
 				runLlm: (req) => this.toolSubLlm(instance, req),
+				discussionJoin: async (targetId) => this.options.groupRuns
+					? this.options.groupRuns.join(this.conversationId, targetId)
+					: { success: false, content: '讨论组钩子未注入' },
+				discussionLeave: async () => this.options.groupRuns
+					? this.options.groupRuns.leave(this.conversationId)
+					: { success: false, content: '讨论组钩子未注入' },
 			} satisfies ToolContext;
 			const result = await executeTool(call.name, call.arguments, toolCtx);
 			const control = result.control;
@@ -1246,7 +1298,7 @@ export class AgentRunner {
 
 		const resumed = hooks.resume({
 			childConversationId: link.childConversationId,
-			userMessage: '[来自父 Agent] 你此前的执行被中断 / 挂起。请基于已有工作记录继续，完成此前的任务；完成后调用 finish 提交总结。',
+			userMessage: '[来自父 Agent] 你此前的执行被中断 / 挂起。请基于已有工作记录继续，完成此前的任务；完成后把总结直接写在回复正文里，不再调用任何工具。',
 			depthOffset: parent.depth + 1,
 			modeId: this.mode.id,
 			vars: snapshot(this.vars),
@@ -1836,7 +1888,12 @@ export class AgentRunner {
 	}
 
 	private buildSystemPrompt(instance: AgentInstance, tools: AgentTool[]): string {
-		return renderSystemPrompt(this.buildPromptContext(instance, tools));
+		const rendered = renderSystemPrompt(this.buildPromptContext(instance, tools));
+		// 老模式提示词里普遍写着「必须调用 finish 收尾」。工具已停止下发，这里集中覆盖一次，
+		// 免得模型去找一个不存在的工具；不提 finish 的模式（如 work-v52）一个字都不加。
+		return /\bfinish\b/.test(rendered)
+			? `${rendered}\n\n【收尾协议｜优先于上文】本轮没有下一轮工具调用就自动结束：直接把结论写在回复正文里，不要再调用工具，也不要找 finish（该工具已停止下发）。`
+			: rendered;
 	}
 
 	private mcpSectionFor(tools: AgentTool[]): string {
@@ -1947,6 +2004,51 @@ export function ensurePluginsLoaded(): void {
 		else logMsg(`[Plugins][warn] ${where ? `${where}: ` : ''}${err.message}`);
 	}
 	logMsg(`[Plugins] 已加载 ${result.modes.length} 个模式：${result.modes.map((m) => m.id).join(', ')}`);
+}
+
+/**
+ * 确保会话有 ctx 与根实例，返回它们（讨论组专用）。
+ * 背景：建组 / 入组的 system 消息、用户发言的扇出副本都要写进目标会话的 messages，
+ * 但「从未跑过 run 的会话」连 agentCtx 都没有 —— 这里补一个空根实例（无 user 消息、status=succeeded），
+ * 之后 run() / runGroupTurn() 会沿用它。不发任何 SSE 事件（没有 runner 在跑）。
+ */
+export function ensureConversationRoot(conversationId: string): { ctx: AgentCtx; root: AgentInstance } | { error: string } {
+	ensurePluginsLoaded();
+	const conversation = conversations[conversationId];
+	if (!conversation) return { error: `会话不存在: ${conversationId}` };
+	const modeId = conversation.modeId ?? conversation.chatConfig?.modeId ?? settings.chatDefaults.modeId;
+	const mode = getMode(modeId);
+	if (!mode) return { error: `模式不存在: ${modeId}` };
+	if (!conversation.agentCtx) conversation.agentCtx = emptyCtx(conversationId, mode.id);
+	const ctx = conversation.agentCtx as AgentCtx;
+	let root = ctx.agentInstances[ctx.rootAgentInstanceId];
+	if (!root) {
+		const agentId = conversation.rootAgentId ?? mode.rootAgent;
+		const def = mode.agents[agentId];
+		if (!def) return { error: `模式 "${mode.id}" 的根 Agent "${agentId}" 不存在配置` };
+		const instanceId = uid();
+		root = {
+			agentInstanceId: instanceId,
+			conversationId,
+			modeId: mode.id,
+			agentId,
+			agentName: def.name,
+			depth: 0,
+			status: 'succeeded',
+			messages: [],
+			pendingCallIds: [],
+			summaries: [],
+			reflectionsRemaining: def.reflectionCount ?? 0,
+			rounds: 0,
+			llmCalls: 0,
+			childAgentInstanceIds: [],
+			startedAt: now(),
+			lastUpdatedAt: now(),
+		};
+		ctx.agentInstances[instanceId] = root;
+		ctx.rootAgentInstanceId = instanceId;
+	}
+	return { ctx, root };
 }
 
 /** 根据请求装配一个 Runner（加载插件 → 解析模式 → 取/建 ctx） */

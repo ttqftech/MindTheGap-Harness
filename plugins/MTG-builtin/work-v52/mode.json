@@ -1,0 +1,118 @@
+{
+	"id": "work-v52",
+	"name": "通用 v52",
+	"description": "一个模式覆盖从问候到重构：默认低档直接办，切档只改预算、深度、可委托角色与一条尾部指令，system prompt 恒定",
+	"rootAgent": "general",
+	"maxDepth": "[maxDepth]",
+	"todoList": {
+		"enabled": false,
+		"writable": false
+	},
+	"mcpDisabled": false,
+	"limits": {
+		"totalRounds": "[totalRounds]",
+		"agentInstanceRounds": "[agentInstanceRounds]",
+		"warnAtRemaining": "[warnAtRemaining]"
+	},
+	"params": {
+		"intensity": "low",
+		"groupMaxRounds": 8,
+		"maxDepth": 0,
+		"totalRounds": 30,
+		"agentInstanceRounds": 16,
+		"warnAtRemaining": 4,
+		"rMain": 0,
+		"softRounds": 0,
+		"roleAgents": [],
+		"isLow": true,
+		"isMedium": false,
+		"isHigh": false,
+		"isUltra": false
+	},
+	"form": [
+		{
+			"key": "intensity",
+			"label": "强度",
+			"type": "select",
+			"description": "档位只改预算、深度与一条尾部指令；system prompt 逐字节不变",
+			"options": [
+				{
+					"label": "低 · 直接办",
+					"value": "low",
+					"description": "问候、查文件、读文档、改一句话。不规划、不委托、不复盘",
+					"vars": {
+						"maxDepth": 0,
+						"totalRounds": 30,
+						"agentInstanceRounds": 16,
+						"warnAtRemaining": 4,
+						"rMain": 0,
+						"softRounds": 0,
+						"roleAgents": [],
+						"isLow": true,
+						"isMedium": false,
+						"isHigh": false,
+						"isUltra": false
+					}
+				},
+				{
+					"label": "中 · 自查",
+					"value": "medium",
+					"description": "整理文档、批量改名、小改动。改完用一条命令验证",
+					"vars": {
+						"maxDepth": 1,
+						"totalRounds": 80,
+						"agentInstanceRounds": 40,
+						"warnAtRemaining": 8,
+						"rMain": 0,
+						"softRounds": 0,
+						"roleAgents": [],
+						"isLow": false,
+						"isMedium": true,
+						"isHigh": false,
+						"isUltra": false
+					}
+				},
+				{
+					"label": "高 · 摸清再改",
+					"value": "high",
+					"description": "多文件改动、功能重构。先摸清影响面，分批改，跑检查",
+					"vars": {
+						"maxDepth": 3,
+						"totalRounds": 240,
+						"agentInstanceRounds": 120,
+						"warnAtRemaining": 14,
+						"rMain": 1,
+						"softRounds": 26,
+						"roleAgents": ["general", "dev", "check", "explore"],
+						"isLow": false,
+						"isMedium": false,
+						"isHigh": true,
+						"isUltra": false
+					}
+				},
+				{
+					"label": "极高 · 分阶段",
+					"value": "ultra",
+					"description": "跨模块重构、对外交付。分阶段推进并独立复核",
+					"vars": {
+						"maxDepth": 4,
+						"totalRounds": 400,
+						"agentInstanceRounds": 200,
+						"warnAtRemaining": 20,
+						"rMain": 2,
+						"softRounds": 45,
+						"roleAgents": ["general", "dev", "check", "explore"],
+						"isLow": false,
+						"isMedium": false,
+						"isHigh": false,
+						"isUltra": true
+					}
+				}
+			]
+		}
+	],
+	"ui": {
+		"icon": "🧭",
+		"accent": "teal"
+	}
+}

@@ -152,6 +152,28 @@ function applyEvent(draft: OverlayCtx, event: AgentStreamEvent): void {
 	// done / error 已在 handleStreamEvent 里提前返回，但这里仍要防一手类型（它们没有 agentInstanceId）
 	const instanceId = 'agentInstanceId' in event ? event.agentInstanceId ?? '' : '';
 	switch (event.type) {
+		case 'message_appended': {
+			// 讨论组补写（groupManager.appendEntry）：一条**已提交**的完整条目，按后端 id 认领。
+			// 用户发言在发送瞬间已本地乐观种过（seedUserMessage，local- 占位 id）——
+			// 主会话没有 agent_start 来改写它，就在这里认领，避免同一句话出现两颗气泡。
+			const messages = messagesOf(instanceId);
+			const incoming = event.entry;
+			const existing = messages.find((m) => m.id === incoming.id);
+			if (existing) {
+				Object.assign(existing, incoming);
+				break;
+			}
+			if (incoming.role === 'user') {
+				const seeded = messages.find((m) => m.id.startsWith('local-') && m.role === 'user'
+					&& (incoming.content === m.content || incoming.content.endsWith(m.content)));
+				if (seeded) {
+					Object.assign(seeded, incoming);
+					break;
+				}
+			}
+			messages.push({ ...incoming });
+			break;
+		}
 		case 'agent_start': {
 			messagesOf(instanceId);
 			draft.meta[instanceId] = {
@@ -320,6 +342,9 @@ const refreshTodoList = async (conversationId: string) => {
 const ctxPrimed = new Set<string>();
 
 const handleStreamEvent = (conversationId: string, event: AgentStreamEvent) => {
+	// 组关系广播是全局事件：它落到 per-conversation 订阅上时不能走下面的 runStatus 刷新，
+	// 否则一次建组会把这个会话误标成 running。真正的同步由 groupChanges.ts 的常驻订阅负责。
+	if (event.type === 'groups_changed') return;
 	if (event.type === 'done') {
 		void refreshTodoList(conversationId);
 		void endRun(conversationId);
@@ -334,6 +359,14 @@ const handleStreamEvent = (conversationId: string, event: AgentStreamEvent) => {
 	// ⚠️ runStatus 是 per-conversation 的：这里刷新的是 `conversationId` 自己那份，
 	//   不是「当前查看的会话」——所以切到 B 之后 A 的事件只会让 A 的状态保持新鲜，
 	//   不会把 B 的运行态冲掉（旧实现的 setIsGenerating 是组件本地状态，会串场）。
+	if (event.type === 'message_appended') {
+		// 讨论组补写：已提交的消息，**不代表该会话有 run 在飞**（收到别人发言的分会话多半是空闲的），
+		// 不能走下面的 setConversationRunStatus('running')。条目进 overlay 即可：
+		// mergeOverlayCtx 会按 id 与 committed ctx 去重，endRun 重拉后自然归位。
+		overlayActions.produce(conversationId, (draft) => applyEvent(draft, event));
+		streamTickActions.bump(conversationId);
+		return;
+	}
 	if (event.type === 'client_tool_call') {
 		// ask_user 挂起：本轮还没结束（实例在等用户），但不再主动产出 ⇒ waiting
 		actions.setConversationRunStatus(conversationId, 'waiting');
@@ -483,10 +516,21 @@ export interface StartRunParams {
  */
 export async function startRun(params: StartRunParams): Promise<void> {
 	const conversationId = params.conversationId;
-	// ⚠️ beginRun 里也会设一次，这里早设是为了「发请求还没建连」这段极短窗口
-	//   也能立刻看到「运行中」（否则用户点了发送会感觉没反应）。
-	actions.setConversationRunStatus(conversationId, 'running');
-	await beginRun(conversationId, params.userMessage);
+	// 讨论组且组 run 在飞 → 这次发言是**插话**（D6）：后端只补写一条带标签的 user 消息，不起新 run。
+	// 不能 beginRun —— 它会清掉在飞 overlay；补写的消息经既有订阅的 message_appended 到达。
+	const conv = appState.conversations.find((c) => c.id === conversationId);
+	// ⚠️ 组的 run 注册在**主会话**名下，成员会话自己的 runStatus 多半不是 alive；
+	//    按主会话判才不会在插话时误起 beginRun（它会清掉在飞 overlay 并把成员会话标成 running）。
+	const mainAlive = !!conv?.groupId && appState.conversations.some(
+		(c) => c.groupId === conv.groupId && c.groupRole === 'main' && (c.runStatus === 'running' || c.runStatus === 'waiting'),
+	);
+	const maybeInterjection = !!conv?.groupId && mainAlive;
+	if (!maybeInterjection) {
+		// ⚠️ beginRun 里也会设一次，这里早设是为了「发请求还没建连」这段极短窗口
+		//   也能立刻看到「运行中」（否则用户点了发送会感觉没反应）。
+		actions.setConversationRunStatus(conversationId, 'running');
+		await beginRun(conversationId, params.userMessage);
+	}
 	try {
 		const result = await agentBridge.runAgent({
 			conversationId,
@@ -501,6 +545,13 @@ export async function startRun(params: StartRunParams): Promise<void> {
 		if (!result.ok) {
 			runErrorActions.set(conversationId, `❌ Agent 错误: ${result.error}`);
 			await endRun(conversationId);
+			return;
+		}
+		// 组内成员侧发言：run 挂在**主会话**名下（后端返回的 conversationId），补订阅主会话才能看到轮转的收尾与补写
+		const runConversationId = result.conversationId ?? conversationId;
+		if (!result.interjection && runConversationId !== conversationId) {
+			actions.setConversationRunStatus(runConversationId, 'running');
+			subscribe(runConversationId, (event) => handleStreamEvent(runConversationId, event));
 		}
 	} catch (err: any) {
 		runErrorActions.set(conversationId, `❌ 调用失败: ${err?.message || String(err)}`);
@@ -569,10 +620,20 @@ export async function answerAskUser(conversationId: string, callId: string, text
 export function initRunController(): void {
 	createRoot(() => {
 		createEffect(() => {
+			// 讨论组：主会话的 run 在飞时，成员会话也要保持订阅 ——
+			// 别人发言 / 用户发言的补写（message_appended）发生在成员自己两轮之间的空闲期，
+			// 只按成员自己的 runStatus 订阅会漏掉这些（成员轮次的 done 还会把订阅收掉）。
+			const aliveGroupIds = new Set(
+				appState.conversations
+					.filter((c) => c.groupRole === 'main' && (c.runStatus === 'running' || c.runStatus === 'waiting'))
+					.map((c) => c.groupId),
+			);
 			const liveIds = new Set<string>();
 			for (const conv of appState.conversations) {
 				liveIds.add(conv.id);
-				if (conv.runStatus !== 'running' && conv.runStatus !== 'waiting') continue;
+				const alive = conv.runStatus === 'running' || conv.runStatus === 'waiting'
+					|| (!!conv.groupId && aliveGroupIds.has(conv.groupId));
+				if (!alive) continue;
 				if (sources.has(conv.id)) continue;	// 已订阅，跳过。
 				subscribe(conv.id, (event) => handleStreamEvent(conv.id, event));
 			}

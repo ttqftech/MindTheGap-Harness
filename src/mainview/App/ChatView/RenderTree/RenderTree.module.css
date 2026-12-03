@@ -68,6 +68,71 @@
 	}
 }
 
+/* ---------- 讨论组：发言人 / 插话 / 组公告 ---------- */
+
+.speakerChip {
+	display: inline-flex;
+	align-items: center;
+	height: 18px;
+	padding: 0 6px;
+	flex-shrink: 0;
+	border-radius: var(--r-xs);
+	border: 1px solid var(--border-input);
+	background-color: var(--bg-sub1-header);
+	font-family: var(--font-mono);
+	font-size: 9.5px;
+	color: var(--text-placeholder);
+}
+
+.interjectionChip {
+	display: inline-flex;
+	align-items: center;
+	height: 18px;
+	padding: 0 6px;
+	flex-shrink: 0;
+	border-radius: var(--r-xs);
+	border: 1px solid var(--accent);
+	background-color: var(--bg-sub1-header);
+	font-family: var(--font-mono);
+	font-size: 9.5px;
+	color: var(--accent);
+}
+
+.groupNotice {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	max-width: 84%;
+	margin: 10px auto;
+	padding: 6px 12px;
+	border: 1px dashed var(--border-input);
+	border-radius: var(--r-full);
+	background-color: var(--bg-sub1-header);
+	font-size: var(--fs-xxs);
+	color: var(--text-tertiary);
+
+	.groupNoticeLabel {
+		font-family: var(--font-mono);
+		color: var(--accent);
+		flex-shrink: 0;
+	}
+
+	.groupNoticeText {
+		white-space: pre-wrap;
+		word-break: break-word;
+		text-align: center;
+	}
+
+	.message-head-time {
+		flex-shrink: 0;
+		font-family: var(--font-mono);
+		font-size: var(--fs-xxxs);
+		color: var(--text-disabled);
+		font-variant-numeric: tabular-nums;
+	}
+}
+
 .block-userMessage {
 	display: flex;
 	flex-direction: column;

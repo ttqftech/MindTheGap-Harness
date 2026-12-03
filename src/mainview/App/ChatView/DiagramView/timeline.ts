@@ -306,7 +306,21 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 	};
 
 	for (const entry of node.blocks) {
-		// ① 用户发言：无耗时，固定长度
+		// ① 讨论组公告（建组 / 移除）：瞬时系统事件，落 notice 轨道。
+		//    ⚠️ 必须先拦下：下面 ④ 把没匹配到的块一律当 RenderLlmBlock 解析，system 没有 subBlocks 会直接抛错。
+		if (entry.type === 'system') {
+			push({
+				key: `${path}/${entry.key}`, kind: 'notice', trackKey: 'notice', label: clip(entry.content),
+				conversationId: node.conversationId,
+				startAt: entry.updatedAt, endAt: entry.updatedAt, timed: false,
+				detail: [{ label: '组公告', value: entry.content }],
+				copyText: entry.content,
+				childKeys: [], seqStart: 0, seqSlots: 1, axisX: 0, axisWidth: 0,
+			});
+			continue;
+		}
+
+		// ② 用户发言：无耗时，固定长度
 		if (entry.type === 'user') {
 			push({
 				key: `${path}/${entry.key}`, kind: 'user', trackKey: 'user', label: clip(entry.content),
@@ -322,7 +336,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 			continue;
 		}
 
-		// ② 系统事件（预算耗尽 / 用户取消 / 出错）：同样是瞬时点
+		// ③ 系统事件（预算耗尽 / 用户取消 / 出错）：同样是瞬时点
 		if (entry.type === 'error') {
 			push({
 				key: `${path}/${entry.key}`, kind: 'notice', trackKey: 'notice', label: clip(entry.message),
@@ -335,7 +349,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 			continue;
 		}
 
-		// ③ 没有被任何工具调用认领的子实例（旧数据兜底）
+		// ④ 没有被任何工具调用认领的子实例（旧数据兜底）
 		if (entry.type === 'agent') {
 			const childKey = `${path}/${entry.key}/${entry.node.agentInstanceId}`;
 			const child = buildGroup(entry.node, childKey, depth + 1);
@@ -353,7 +367,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 			continue;
 		}
 
-		// ④ 一次 LLM 调用 = 一个块；工具调用是它的子块，各自单独成块落到自己的轨道
+		// ⑤ 一次 LLM 调用 = 一个块；工具调用是它的子块，各自单独成块落到自己的轨道
 		const llm = entry as RenderLlmBlock;
 		const spanUsage = longestUsage(llm.usages);
 		const durationMs = spanUsage?.durationMs ?? 0;

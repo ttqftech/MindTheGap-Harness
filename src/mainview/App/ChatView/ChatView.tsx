@@ -107,6 +107,14 @@ export default function ChatView() {
 	 *   - 其它       → 空闲
 	 */
 	const isGenerating = createMemo(() => getActiveConversation()?.runStatus === 'running');
+	/** 当前查看的会话属于讨论组吗：组内发言由主会话的 coordinator 扇出，附件不参与扇出 */
+	const inDiscussionGroup = createMemo(() => !!getActiveConversation()?.groupId);
+	/** 组 run 在飞时仍可发话：后端判成插话，只补写消息、不打断当前发言（D6） */
+	const canInterject = createMemo(() => inDiscussionGroup() && isGenerating());
+	/** 发送是否锁住：普通会话在跑时锁，组内放行插话 */
+	const sendLocked = createMemo(() => isGenerating() && !inDiscussionGroup());
+	/** 媒体入口：组内一律不收（扇出只搬正文），运行中 / 发送中也锁住 */
+	const mediaBlocked = createMemo(() => inDiscussionGroup() || isGenerating() || sending());
 	/** 本轮 run 的即时错误（按会话隔离在全局 store，重拉 ctx 后由实例的 interruptReason 接管显示） */
 	const runError = createMemo(() => getRunError(getActiveConversation()?.id ?? ''));
 	/** 当前查看的会话的运行状态原始值（三态），供会话头部按状态显示不同文案 */
@@ -608,7 +616,7 @@ export default function ChatView() {
 	 * 预览用本地 object URL；指纹 / 上传 / 转码由 `MediaTask` 统一编排（chip 与 Msgbox 共用）。
 	 */
 	const addMediaFiles = (files: File[]) => {
-		if (isGenerating() || sending()) return;
+		if (mediaBlocked()) return;
 		let blocked: 'image' | 'video' | 'audio' | null = null;
 		const oversize: { name: string; kind: 'image' | 'video' | 'audio'; size: number }[] = [];
 		const accepted = files.filter((file) => {
@@ -664,7 +672,7 @@ export default function ChatView() {
 
 	/** 点 ➕：走隐藏的 `<input type=file multiple>`（WebView2 / 远程浏览器都可用） */
 	const pickMedia = () => {
-		if (isGenerating() || sending()) return;
+		if (mediaBlocked()) return;
 		mediaInputRef?.click();
 	};
 
@@ -680,7 +688,7 @@ export default function ChatView() {
 			.filter((item) => item.kind === 'file' && !!mediaKindOf(item.type, ''))
 			.map((item) => item.getAsFile())
 			.filter((f): f is File => !!f);
-		if (!files.length || isGenerating()) return;
+		if (!files.length || mediaBlocked()) return;
 		e.preventDefault();
 		addMediaFiles(files);
 	};
@@ -690,7 +698,7 @@ export default function ChatView() {
 		if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
 		e.preventDefault();
 		e.dataTransfer!.dropEffect = 'copy';
-		if (!isGenerating() && !sending()) setDragActive(true);
+		if (!mediaBlocked()) setDragActive(true);
 	};
 	const handleDragLeave = (e: DragEvent) => {
 		const container = e.currentTarget as HTMLElement;
@@ -699,7 +707,7 @@ export default function ChatView() {
 	const handleDrop = (e: DragEvent) => {
 		e.preventDefault();
 		setDragActive(false);
-		if (isGenerating() || sending()) return;
+		if (mediaBlocked()) return;
 		addMediaFiles([...(e.dataTransfer?.files ?? [])]);
 	};
 
@@ -743,7 +751,12 @@ export default function ChatView() {
 	const handleSend = async () => {
 		const text = inputText().trim();
 		const media = pendingMedia();
-		if ((!text && !media.length) || isGenerating() || sending()) return;
+		if ((!text && !media.length) || sendLocked() || sending()) return;
+		// 组内发言只把正文补写进各个会话，附件不会同步：先加媒体再切进组的情况在这里兜住
+		if (inDiscussionGroup() && media.length) {
+			void alertMsgbox('讨论组不支持附件', '组内发言只把正文补写进各个会话，附件不参与扇出。请先移除附件，或到组外的会话单独发送。');
+			return;
+		}
 		const hasImages = media.some((item) => item.task.kind === 'image');
 		const hasVideos = media.some((item) => item.task.kind === 'video');
 		const hasAudios = media.some((item) => item.task.kind === 'audio');
@@ -1031,7 +1044,11 @@ export default function ChatView() {
 				<div class={styles['input-wrapper']}>
 					<textarea
 						class={styles['input-textarea']}
-						placeholder="描述任务，或输入 / 唤起指令；shift + enter 换行；可粘贴或直接拖入图片 / 视频 / 音频"
+						placeholder={canInterject()
+							? '讨论进行中：发送会作为中途插话写入所有会话，不打断当前发言'
+							: inDiscussionGroup()
+								? '向讨论组发言…（组内不支持附件）'
+								: '描述任务，或输入 / 唤起指令；shift + enter 换行；可粘贴或直接拖入图片 / 视频 / 音频'}
 						value={inputText()}
 						oninput={(e) => setInputText(e.currentTarget.value)}
 						onkeydown={handleKeyDown}
@@ -1105,8 +1122,8 @@ export default function ChatView() {
 						{/* 一个 ➕ 通吃图片 / 视频 / 音频：选完文件后按类型分流并检查模型能力 */}
 						<button
 							class={`${styles['ctx-chip']} ${styles['add-media-chip']}`}
-							title="添加图片 / 视频 / 音频，也可以直接拖进窗口"
-							disabled={isGenerating() || sending()}
+							title={inDiscussionGroup() ? '讨论组发言只扇出正文，不支持附件' : '添加图片 / 视频 / 音频，也可以直接拖进窗口'}
+							disabled={mediaBlocked()}
 							onclick={pickMedia}
 						>
 							<span class={styles['ctx-chip-text']}>➕</span>
@@ -1205,11 +1222,11 @@ export default function ChatView() {
 							</div>
 						</Show>
 
-						<Show when={!isGenerating()}>
+						<Show when={!sendLocked()}>
 							<button
 								class={styles['input-send-btn']}
 								classList={{ [styles['is-busy']]: sending() }}
-								title={sending() ? '正在准备媒体…' : '发送'}
+								title={sending() ? '正在准备媒体…' : canInterject() ? '发送（作为中途插话，不打断当前发言）' : '发送'}
 								onclick={() => void handleSend()}
 								disabled={sending() || (!inputText().trim() && !pendingMedia().length)}
 							>
@@ -1257,7 +1274,7 @@ export default function ChatView() {
 					</Show>
 				</div>
 
-				<div class={styles['input-hint']}>enter 发送 · shift + enter 换行 · esc 中断运行</div>
+				<div class={styles['input-hint']}>{canInterject() ? 'enter 插话 · shift + enter 换行 · esc 中断运行' : 'enter 发送 · shift + enter 换行 · esc 中断运行'}</div>
 			</div>
 		</div>
 	);

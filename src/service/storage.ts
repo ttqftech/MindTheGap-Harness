@@ -32,13 +32,14 @@ import { readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { execSync } from 'node:child_process';
-import type { AgentCtx, ChatConfig, ConversationMeta, ModelRef, ServiceConversation, ServiceSettings, ToolSafety, McpServerConfig } from '../shared/agent';
+import type { AgentCtx, ChatConfig, ConversationMeta, DiscussionGroup, ModelRef, ServiceConversation, ServiceSettings, ToolSafety, McpServerConfig } from '../shared/agent';
 import { defaultUsers, DEFAULT_MEDIA_SETTINGS, DEFAULT_CHAT_CONFIG } from '../shared/agent';
 
 // #region 路径 & 文件读写
 
 const DATA_DIR = join(homedir(), '.mindthegap-harness');
 const SETTINGS_FILE = join(DATA_DIR, 'settings.json');
+const GROUPS_FILE = join(DATA_DIR, 'groups.json');
 const CONVERSATIONS_DIR = join(DATA_DIR, 'conversations');
 
 /** 落盘防抖时长（ms） */
@@ -352,6 +353,71 @@ export const settings: ServiceSettings = deepProxy(settingsRaw, scheduleSettings
 
 // #endregion
 
+// #region 讨论组（groups.json）
+
+/**
+ * 讨论组关系的唯一真相。与 settings 同款：启动时异步读盘一次，之后读走内存、写 700ms 防抖落盘。
+ * 老数据没有 groups.json → 空对象兜底，所有会话按普通会话处理（零迁移）。
+ */
+const groupsRaw: Record<string, DiscussionGroup> = {};
+
+let groupsLoaded = false;
+let groupsLoadPromise: Promise<void> | null = null;
+
+export function loadGroups(): Promise<void> {
+	if (groupsLoaded) return Promise.resolve();
+	if (!groupsLoadPromise) {
+		groupsLoadPromise = (async () => {
+			try {
+				const raw = JSON.parse(await readFile(GROUPS_FILE, 'utf-8')) as Record<string, DiscussionGroup>;
+				if (raw && typeof raw === 'object') Object.assign(groupsRaw, raw);
+			} catch {
+				// 文件不存在或损坏 → 保持空
+			}
+			groupsLoaded = true;
+		})();
+	}
+	return groupsLoadPromise;
+}
+
+let groupsTimer: ReturnType<typeof setTimeout> | null = null;
+let groupsDirty = false;
+
+function scheduleGroupsSave() {
+	groupsDirty = true;
+	if (groupsTimer !== null) clearTimeout(groupsTimer);
+	groupsTimer = setTimeout(() => {
+		groupsTimer = null;
+		flushGroups();
+	}, SAVE_DEBOUNCE_MS);
+}
+
+export function flushGroups() {
+	if (groupsTimer !== null) {
+		clearTimeout(groupsTimer);
+		groupsTimer = null;
+	}
+	if (!groupsDirty) return;
+	groupsDirty = false;
+	try {
+		writeJsonFile(GROUPS_FILE, groupsRaw);
+	} catch (e) {
+		groupsDirty = true;
+		console.error(`[Storage] 写入 groups.json 失败: ${(e as Error).message}`);
+	}
+}
+
+/** 讨论组集合：discussionGroups[id] 读写，delete 删组（落盘防抖） */
+export const discussionGroups: Record<string, DiscussionGroup> = deepProxy(groupsRaw, scheduleGroupsSave, new WeakMap());
+
+/** 会话当前所属的讨论组（不在组里返回 undefined） */
+export function groupOfConversation(conversationId: string): DiscussionGroup | undefined {
+	const groupId = conversations[conversationId]?.groupId;
+	return groupId ? discussionGroups[groupId] : undefined;
+}
+
+// #endregion
+
 // #region 会话（conversations/<id>/ctx.json）
 
 interface ConversationSlot {
@@ -537,6 +603,7 @@ export function conversationMetas(): ConversationMeta[] {
 			id: conv.id ?? id,
 			folderId: conv.folderId,
 			title: conv.title,
+			description: conv.description,
 			modeId: conv.modeId,
 			createdAt: conv.createdAt,
 			updatedAt: conv.updatedAt,
@@ -545,6 +612,7 @@ export function conversationMetas(): ConversationMeta[] {
 			rootAgentId: conv.rootAgentId,	// 子会话标记：根 Agent / 来源父会话（侧边栏平铺时打「子任务」标记用）
 			parentConversationId: conv.parentConversationId,
 			groupId: conv.groupId,
+			groupRole: conv.groupRole,
 		});
 	}
 	return metas.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -563,7 +631,7 @@ function newConversationId(): string {
 }
 
 /** 新建会话（需要生成 id 和默认字段），返回可直接改的代理 */
-export function createConversation(params: { folderId?: string; title?: string; modeId?: string; chatConfig?: ChatConfig; rootAgentId?: string; parentConversationId?: string } = {}): ServiceConversation {
+export function createConversation(params: { folderId?: string; title?: string; modeId?: string; chatConfig?: ChatConfig; rootAgentId?: string; parentConversationId?: string; groupId?: string; groupRole?: 'main' | 'member' } = {}): ServiceConversation {
 	let id = newConversationId();
 	while (slots.has(id) || existsSync(conversationDir(id))) {
 		id = newConversationId();
@@ -587,6 +655,8 @@ export function createConversation(params: { folderId?: string; title?: string; 
 	// 子会话才带这两个字段（普通会话不写 undefined 键，保持 ctx.json 干净）
 	if (params.rootAgentId) raw.rootAgentId = params.rootAgentId;
 	if (params.parentConversationId) raw.parentConversationId = params.parentConversationId;
+	if (params.groupId) raw.groupId = params.groupId;
+	if (params.groupRole) raw.groupRole = params.groupRole;
 	ensureConversationDir(id);
 	writeJsonFile(conversationCtxPath(id), raw);
 	return openSlot(raw).proxy;
@@ -604,6 +674,7 @@ export function getConversationCtxById(id: string): AgentCtx | null {
 /** 把所有待写数据立即落盘 */
 export function flushAll() {
 	flushSettings();
+	flushGroups();
 	for (const id of Array.from(slots.keys())) flushConversation(id);
 }
 

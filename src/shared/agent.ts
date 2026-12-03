@@ -473,10 +473,14 @@ export type AgentInstanceMessage = LlmMessage & {
 	/** `kind` 对应的结构化载荷 */
 	data?: ToolResultInfo | ReflectionInfo;
 	/**
-	 * 讨论组预留：这条消息的发言人（Agent 真名 + 随机编号）。
-	 * 组内其他 Agent 的消息会以 `role:'user'` 落进本会话，靠它渲染发言人头；未实现，暂不写入。
+	 * 讨论组里这条消息的发言人显示名（会话 A / 会话 B / user）。
+	 * 主会话里成员发言以 `role:'assistant'` + 本字段落盘（界面渲染发言人头部）；
+	 * 分会话里别人的发言以 `role:'user'` + `<role>` content 前缀落盘，本字段同样写上供界面用。
+	 * ⚠️ 不进 LLM 上下文：`toLlmMessages()` 剥掉（LLM 认的是 content 里的 `<role>` 前缀）。
 	 */
 	speaker?: string;
+	/** 讨论组插话标记：主 loop 在飞时用户插入的消息（content 带 `<interjection>` 标签），界面据此渲染插话样式 */
+	interjection?: true;
 	/**
 	 * 这次 LLM 调用的账本，挂在**这次调用的产出物**上（assistant 条目 / 反思条目）。
 	 *
@@ -732,6 +736,13 @@ export type AgentStreamEvent = StreamEventBase & (
 		model?: string;
 	}
 	| { type: 'error'; agentInstanceId?: string; message: string }
+	/**
+	 * 讨论组：一条**完整**消息被补写进本会话（建组 / 移除 system、用户发言扇出、别人发言的正文、插话）。
+	 * 各会话各写各的副本、独立发号，所以不走 text 增量，直接整条下发；前端按 entry.id 认领。
+	 */
+	| { type: 'message_appended'; agentInstanceId: string; entry: AgentInstanceMessage }
+	/** 讨论组关系变了（建组 / 加人 / 移出 / 解散 / 删组）：全局广播，不代表某个会话有 run 在飞（Q9） */
+	| { type: 'groups_changed' }
 	| { type: 'done'; summary: string }
 );
 
@@ -1032,8 +1043,10 @@ export interface ConversationMeta {
 	rootAgentId?: string;
 	/** 我是哪个会话委托出来的子会话（侧边栏平铺时据此打「子任务」标记）；普通会话没有 */
 	parentConversationId?: string;
-	/** 讨论组预留：所属讨论组 id（一个会话至多属于一个组）。未实现，暂不写入 */
+	/** 所属讨论组 id（一个会话至多属于一个组）；不在组里 = 没有这个字段 */
 	groupId?: string;
+	/** 在讨论组里的角色：main = 主会话（用户发话入口 + 轮转中枢），member = 成员会话 */
+	groupRole?: 'main' | 'member';
 }
 
 /**
@@ -1083,18 +1096,29 @@ export interface Folder {
 }
 
 /**
- * 讨论组（**预留，未实现**，2026-11-08）。
- *
- * 规划：多个会话组成一个讨论组，组内消息流合并 —— 主会话是用户-facing 的主时间线，
- * 成员会话各自保留自己的 LLM 上下文（别人的消息以 `role:'user'` + `speaker` 落进来）。
- * 侧边栏以可折叠分组呈现（成员从普通列表隐去）；组内会话在离组前不能再委托子 Agent。
- * 这里先把类型立住，storage / 工具 / 侧边栏的实现位置见 docs/架构-Agent编排.md 的预留段落。
+ * 讨论组里的一个成员会话（不含主会话）。
+ * 标识 = 随机组内 ID + 显示名（会话 A / 会话 B）+ 入组时的标题 / 描述快照，
+ * 供建组 system 文案与 `<role>` 发言人标签使用（见 docs/工作清单-v4讨论组.md §0.3）。
+ */
+export interface DiscussionGroupMember {
+	conversationId: string;
+	memberId: string;	// 随机组内 ID（建组 / 入组时生成，终身不变）
+	displayName: string;	// 会话 A / 会话 B / 会话 C…（按入组顺序分配）
+	title: string;	// 入组时会话标题的快照
+	description?: string;	// 入组时会话描述的快照
+}
+
+/**
+ * 讨论组：多个会话组合成一个组，组扁平、不可嵌套、会话唯一归属。
+ * 主会话是真 conversation（用户唯一发话入口 + 轮转中枢），建组时新建，只有一条成员名单 system 消息。
+ * 解散 = 成员全部移出，但组对象与主会话保留，之后还能再加入新会话。
+ * 落盘在 ~/.mindthegap-harness/groups.json（storage.ts），唯一真相在 Service。
  */
 export interface DiscussionGroup {
 	id: string;
 	name?: string;
-	mainConversationId: string;	// 用户-facing 的主会话
-	memberConversationIds: string[];	// 成员会话（含主会话）
+	mainConversationId: string;	// 主会话（不在 members 里）
+	members: DiscussionGroupMember[];	// 成员会话（不含主会话）
 	createdAt: number;
 }
 

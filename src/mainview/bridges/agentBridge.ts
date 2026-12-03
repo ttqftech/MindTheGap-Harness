@@ -6,7 +6,7 @@
  * 所有 Agent 相关操作（会话、设置、运行、流式）全部走此 bridge。
  */
 
-import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UserConfig } from '@shared/agent';
+import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, DiscussionGroup, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UserConfig } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { sha256Hex } from '@shared/sha256';
 
@@ -359,7 +359,7 @@ export function health(): Promise<ServiceHealth | null> {
 
 // #region Agent 运行、回答问题
 
-export async function runAgent(params: AgentRunRequest): Promise<{ ok: boolean; conversationId?: string; error?: string }> {
+export async function runAgent(params: AgentRunRequest): Promise<{ ok: boolean; conversationId?: string; interjection?: boolean; error?: string }> {
 	try {
 		return await httpFetch('/api/agent/run', {
 			method: 'POST',
@@ -513,6 +513,82 @@ export async function getTodoList(conversationId: string): Promise<string> {
 		return resp.todoList ?? '';
 	} catch {
 		return '';
+	}
+}
+
+// #endregion
+
+// #region 讨论组（v4）
+
+export async function getGroups(): Promise<DiscussionGroup[]> {
+	try {
+		const result = await httpFetch<{ groups: DiscussionGroup[] }>('/api/groups');
+		return result.groups ?? [];
+	} catch {
+		return [];
+	}
+}
+
+/** 建组：后端新建主会话 + 写组关系 + 各会话补建组 system 消息 */
+export async function createGroup(params: { conversationIds: string[]; name?: string }): Promise<{ ok: boolean; group?: DiscussionGroup; mainConversationId?: string; error?: string }> {
+	try {
+		return await httpFetch('/api/groups', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(params),
+		});
+	} catch (e) {
+		return { ok: false, error: businessError(e) };
+	}
+}
+
+export async function joinGroup(groupId: string, conversationIds: string[]): Promise<{ ok: boolean; error?: string }> {
+	try {
+		return await httpFetch('/api/groups/join', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ groupId, conversationIds }),
+		});
+	} catch (e) {
+		return { ok: false, error: businessError(e) };
+	}
+}
+
+export async function leaveGroup(conversationId: string): Promise<{ ok: boolean; error?: string }> {
+	try {
+		return await httpFetch('/api/groups/leave', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ conversationId }),
+		});
+	} catch (e) {
+		return { ok: false, error: businessError(e) };
+	}
+}
+
+/** 解散：成员全部移出，主会话与组对象保留（之后还能再加会话） */
+export async function dissolveGroup(groupId: string): Promise<{ ok: boolean; error?: string }> {
+	try {
+		return await httpFetch('/api/groups/dissolve', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ groupId }),
+		});
+	} catch (e) {
+		return { ok: false, error: businessError(e) };
+	}
+}
+
+/** 删除整个讨论组：解散 + 删主会话 + 删组对象（成员会话保留） */
+export async function deleteGroup(groupId: string): Promise<{ ok: boolean; error?: string }> {
+	try {
+		return await httpFetch('/api/groups/delete', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ groupId }),
+		});
+	} catch (e) {
+		return { ok: false, error: businessError(e) };
 	}
 }
 

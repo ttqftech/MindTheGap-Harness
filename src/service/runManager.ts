@@ -18,25 +18,61 @@
  * - 显式取消（cancelRun：停止按钮 / 删除会话 / 停机）：级联中断所有活着的子会话。
  */
 
-import type { AgentRunRequest, AgentStreamEvent, ChildLink } from '@shared/agent';
-import type { ChildSpawnParams, ChildSpawnResult, ChildResumeParams } from './runner';
-import { createRunner, message, type AgentRunner } from './runner';
+import type { AgentRunRequest, AgentStreamEvent, ChildLink, ConversationRunStatus } from '@shared/agent';
+import type { ChildSpawnParams, ChildSpawnResult, ChildResumeParams, GroupRunHooks } from './runner';
+import { AgentRunner, createRunner, message } from './runner';
 import { conversations, createConversation, getConversationCtxById, snapshot } from './storage';
 import { logMsg } from '@shared/utils';
 
 // #region 注册表
 
-const activeRunners = new Map<string, AgentRunner>();	// conversationId → runner
+/**
+ * 讨论组主会话的轮转协调器（groupManager 实现）在注册表里的最小表面。
+ * 它不是 AgentRunner：主会话自己不跑 agentLoop，只驱动成员轮流发言；
+ * 但 runStatus / cancel / waitDone 与 Runner 同形，侧栏点亮、停止按钮、停机收尾因此不用分叉。
+ */
+export interface GroupRunHandle {
+	runStatus(): ConversationRunStatus;
+	cancel(): void;
+	waitDone(): Promise<void>;
+}
+
+const activeRunners = new Map<string, AgentRunner | GroupRunHandle>();	// conversationId → runner / 组协调器
 
 /** SSE 广播由 http-server 注入（本模块不碰 HTTP，便于独立测试） */
 let broadcast: (conversationId: string, event: AgentStreamEvent) => void = () => {};
+/** 讨论组工具钩子由 http-server 注入（groupManager import 本模块，反向只能靠注入，避免成环） */
+let groupHooks: GroupRunHooks | undefined;
+/** 组关系变更广播由 http-server 注入：groupManager 只管喊一声，不碰 HTTP */
+let notifyGroupChange: () => void = () => {};
 
-export function initRunManager(deps: { broadcast: (conversationId: string, event: AgentStreamEvent) => void }): void {
+export function initRunManager(deps: { broadcast: (conversationId: string, event: AgentStreamEvent) => void; groupHooks?: GroupRunHooks; onGroupChange?: () => void }): void {
 	broadcast = deps.broadcast;
+	groupHooks = deps.groupHooks;
+	notifyGroupChange = deps.onGroupChange ?? (() => {});
+}
+
+/** 组关系落盘后通知所有连接重拉列表（Q9：不做用户隔离，所有登录连接平等） */
+export function groupChanged(): void {
+	notifyGroupChange();
+}
+
+/** 给 groupManager 用的广播出口（补写消息 / 组事件也要进 SSE，但它不该 import http-server） */
+export function broadcastToConversation(conversationId: string, event: AgentStreamEvent): void {
+	broadcast(conversationId, event);
 }
 
 export function getRunner(conversationId: string): AgentRunner | undefined {
-	return activeRunners.get(conversationId);
+	const runner = activeRunners.get(conversationId);
+	return runner instanceof AgentRunner ? runner : undefined;
+}
+
+/** 组协调器注册 / 注销（只有 groupManager 调） */
+export function registerGroupRun(conversationId: string, handle: GroupRunHandle): void {
+	activeRunners.set(conversationId, handle);
+}
+export function unregisterGroupRun(conversationId: string, handle: GroupRunHandle): void {
+	if (activeRunners.get(conversationId) === handle) activeRunners.delete(conversationId);
 }
 
 /** 有没有还活着的 run（mock 切换等场景的守卫用） */
@@ -48,8 +84,8 @@ export function hasAliveRuns(): boolean {
 }
 
 /** 列出所有活着的 runner（id + 状态），GET /api/conversations 现算 runStatus 用 */
-export function aliveRunners(): { id: string; runner: AgentRunner }[] {
-	const result: { id: string; runner: AgentRunner }[] = [];
+export function aliveRunners(): { id: string; runner: AgentRunner | GroupRunHandle }[] {
+	const result: { id: string; runner: AgentRunner | GroupRunHandle }[] = [];
 	for (const [id, runner] of activeRunners) {
 		if (runner.runStatus() !== 'stopped') result.push({ id, runner });
 	}
@@ -80,6 +116,7 @@ export function startRun(params: AgentRunRequest): { ok: boolean; conversationId
 	const { runner, error } = createRunner(params, {
 		onStream: (event) => broadcast(conversationId, event),
 		childRuns: { spawn: spawnChildRun, resume: resumeChildRun },
+		groupRuns: groupHooks,
 	});
 	if (!runner) {
 		broadcast(conversationId, { type: 'error', timestamp: Date.now(), message: error ?? 'Agent 启动失败' });
@@ -104,6 +141,45 @@ export function startRun(params: AgentRunRequest): { ok: boolean; conversationId
 		});
 
 	return { ok: true, conversationId };
+}
+
+/**
+ * 讨论组：轮到某个成员会话发言，为它起一轮**真实 Runner**（runGroupTurn，不写 user 消息）。
+ * 注册进 activeRunners ⇒ 该成员的 runStatus / SSE / ask_user 回答 / 取消 / token 账本全部沿用既有机制。
+ * 终态后注销并走 notifyParentOfTerminal —— 成员若同时是别人的子会话，退化补写路径原样生效（D7）。
+ * 只有 groupManager 的轮转协调器调用；调用方负责保证此刻该成员没有活着的 run。
+ */
+export function startGroupMemberTurn(params: AgentRunRequest, tailPrompt: string): { ok: boolean; runner?: AgentRunner; error?: string } {
+	const { conversationId } = params;
+	const existing = activeRunners.get(conversationId);
+	if (existing && existing.runStatus() !== 'stopped') {
+		return { ok: false, error: `成员会话 ${conversationId} 正在运行，无法开启组内轮次` };
+	}
+
+	const { runner, error } = createRunner(params, {
+		onStream: (event) => broadcast(conversationId, event),
+		childRuns: { spawn: spawnChildRun, resume: resumeChildRun },
+		groupRuns: groupHooks,
+	});
+	if (!runner) return { ok: false, error };
+
+	activeRunners.set(conversationId, runner);
+	runner
+		.runGroupTurn(tailPrompt)
+		.then(() => runner.waitDone())
+		.then(() => {
+			if (activeRunners.get(conversationId) === runner) activeRunners.delete(conversationId);
+			notifyParentOfTerminal(conversationId);
+		})
+		.catch((err) => {
+			if (activeRunners.get(conversationId) === runner) activeRunners.delete(conversationId);
+			console.error(`[RunManager] 组内轮次 ${conversationId} error:`, err);
+			broadcast(conversationId, { type: 'error', timestamp: Date.now(), message: err?.message ?? String(err) });
+			broadcast(conversationId, { type: 'done', timestamp: Date.now(), summary: '' });
+			notifyParentOfTerminal(conversationId);
+		});
+
+	return { ok: true, runner };
 }
 
 /**
@@ -243,7 +319,8 @@ export function notifyParentOfTerminal(childConversationId: string): void {
 
 	const summary = childRoot.summaries?.[childRoot.summaries.length - 1] ?? childRoot.interruptReason ?? '(无总结)';
 	const parentRunner = activeRunners.get(parentConversationId);
-	if (parentRunner && parentRunner.runStatus() !== 'stopped') {
+	// 讨论组主会话注册的是协调器（GroupRunHandle），没有 resolveChildConversation —— 走下面的退化补写路径（D7）
+	if (parentRunner instanceof AgentRunner && parentRunner.runStatus() !== 'stopped') {
 		parentRunner.resolveChildConversation(childConversationId, { status: childRoot.status, summary });
 		return;
 	}

@@ -12,6 +12,7 @@
 
 import type { AgentCtx, AgentDefinition, AgentInstance, AskUserArgs, LlmTool, ModeDefinition, ToolResult, ToolSafety} from '@shared/agent';
 import { isReadonlySafety, normalizeSafety, reviewShellCommand } from '../safety';
+import { conversations } from '../storage';
 import { allBuiltinTools, allDynamicTools, getTool } from './registry';
 export * from './registry';
 
@@ -22,6 +23,7 @@ import './web';
 import './todoList';
 import './background';
 import './orchestration';
+import './discussion';
 
 // #region 类型
 
@@ -51,6 +53,8 @@ export interface ToolContext {
 	resumeCompletedChild: (agentInstanceId: string, followUp: string) => Promise<ToolResult>;
 	askChild: (agentInstanceId: string, question: string) => Promise<ToolResult>;
 	askUser: (q: AskUserArgs) => Promise<ToolResult>;
+	discussionJoin: (targetConversationId: string) => Promise<ToolResult>;
+	discussionLeave: () => Promise<ToolResult>;
 	readTodoList: () => string;
 	writeTodoList: (op: { op: 'add' | 'update' | 'remove' | 'replace'; item?: string; index?: number; done?: boolean; list?: string }) => string;
 	/**
@@ -113,7 +117,9 @@ export interface AgentTool<TArgs extends Record<string, unknown> = Record<string
 /**
  * 某个实例可见的工具集合。
  * - 不写 allow = 全部内置（减去 deny）；写了 = 只保留 allow 内且不在 deny 内的
- * - 编排类工具（delegate）在达到 maxDepth 时被移除
+ * - 编排类工具（delegate）在达到 maxDepth 时被移除；讨论组内也摘掉 delegate（出组自动恢复）
+ * - `finish` 已退休：注册保留（老会话 ctx 里的工具记录还要能渲染），但不再下发给任何实例
+ * - 讨论组工具（discussion_join / discussion_leave / list_conversations / pass_turn）只在组内可见
  * - MCP 工具按 mcpDisabled 过滤（agent 级优先，否则回退 mode 级，默认开放）
  * - **安全档位再裁一层**（会话 `chatConfig.safety`，由 Runner 传进来）：只读两档只留 `read`，strict 连 `exec` 也不给；
  *   MCP 工具能力不可判定（`unknown`），只读两档一律不给
@@ -129,6 +135,9 @@ export function getToolsForAgentInstance(agentInstance: AgentInstance, agentDefi
 	const allow = Array.isArray(rawAllow) ? (rawAllow as string[]) : undefined;
 	const deny = new Set(Array.isArray(rawDeny) ? (rawDeny as string[]) : []);
 	const depthExhausted = agentInstance.depth >= mode.maxDepth;
+	// 讨论组：组内摘掉 delegate（需求 3，出组自动恢复）；discussion_* / list_conversations 只在组内可见
+	const groupConversation = conversations[agentInstance.conversationId];
+	const inGroup = !!groupConversation?.groupId;
 	const safety = normalizeSafety(safetyInput);
 	const readonly = isReadonlySafety(safety);
 	// 只读智能档保留 shell（每次调用过 LLM 审核）；只读严格档连 shell 也不给
@@ -137,9 +146,18 @@ export function getToolsForAgentInstance(agentInstance: AgentInstance, agentDefi
 	// 模式没开待办清单 → 不展示对应工具
 	const todoList = mode.todoList;
 	const builtin = allBuiltinTools().filter((t) => {
+		// finish 不再下发：结束由「本轮没有下一轮工具调用」判定，不必让模型再多调一次工具
+		if (t.name === 'finish') return false;
+		// pass_turn 是框架级终止信号，不能因老模式的 allow 白名单而消失；只在组内成员轮次可见
+		if (t.name === 'pass_turn') {
+			return !deny.has(t.name) && inGroup && groupConversation?.groupRole === 'member';
+		}
 		if (allow && !allow.includes(t.name)) return false;
 		if (deny.has(t.name)) return false;
 		if (depthExhausted && t.name === 'delegate') return false;
+		if (inGroup && t.name === 'delegate') return false;
+		if (!inGroup && (t.name === 'discussion_join' || t.name === 'list_conversations')) return false;
+		if (t.name === 'discussion_leave' && groupConversation?.groupRole !== 'member') return false;
 		if (t.name.startsWith('todo_list_') && !todoList?.enabled) return false;
 		if (t.name === 'todo_list_write' && !todoList?.writable) return false;
 		if (readonly && t.access !== 'read' && !(keepExec && t.access === 'exec')) return false;

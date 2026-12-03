@@ -142,6 +142,8 @@ export interface RenderUserBlock extends BlockBase {
 	type: 'user';
 	content: string;
 	attachments?: LlmAttachmentRef[];
+	speaker?: string;	// 讨论组分会话里别人发言的补写（entry.speaker）：'user' = 用户本人，其余是成员显示名；undefined = 普通会话
+	interjection?: boolean;	// 讨论组 run 在飞时的用户插话（D6），气泡上加「插话」标记
 }
 
 /**
@@ -153,11 +155,18 @@ export interface RenderLlmBlock extends BlockBase {
 	type: 'llm';
 	subBlocks: RenderSubBlock[];
 	usages?: UsageEntry[];	// 本次调用花了多少（通常 1 条；工具内部发起的子请求会顺延挂到下一次调用上）
+	speaker?: string;	// 讨论组主会话里成员发言的补写（entry.speaker = 成员显示名）：块头部显示发言人而不是 AGENT
 }
 
 export interface RenderErrorBlock extends BlockBase {
 	type: 'error';
 	message: string;
+}
+
+/** 讨论组的建组 / 移除等公告（根实例里 system prompt 之后的 system 条目）：轻量居中一行，不是错误 */
+export interface RenderSystemBlock extends BlockBase {
+	type: 'system';
+	content: string;
 }
 
 /** 没有被任何工具调用认领的子实例（兜底，正常流程不会出现） */
@@ -170,7 +179,7 @@ export interface RenderAgentBlock extends BlockBase {
  * ⚠️ 这里**没有** `reflection` 块：反思也是一次 LLM 调用，同样走 `RenderLlmBlock`
  * （它的 `subBlocks` 里只有一个 `reflection` 子块）。「一次 LLM 调用 = 一个块」不留例外。
  */
-export type RenderBlock = RenderUserBlock | RenderLlmBlock | RenderErrorBlock | RenderAgentBlock;
+export type RenderBlock = RenderUserBlock | RenderLlmBlock | RenderErrorBlock | RenderSystemBlock | RenderAgentBlock;
 
 // #endregion
 
@@ -389,6 +398,8 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver
 	/** 块所属的轮次：遇到 user 块 +1（0 起）；块出现在任何 user 之前时算第 0 轮 */
 	let turn = -1;
 	const curTurn = () => (turn < 0 ? 0 : turn);
+	/** 第一条 plain system 是 system prompt（不渲染）；之后的 system 是讨论组公告（见 ④） */
+	let seenSystemPrompt = false;
 
 	for (const entry of entries) {
 		// ① 反思条目：正文在 content 里，它本身就是**一次 LLM 调用**（所以照样出一个 llm 块，里面只有一个 reflection 子块）。
@@ -427,13 +438,32 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver
 		// ② 工具结果：贴在对应 toolCall 的位置（见 ⑥），不单独成块
 		if (entry.role === 'tool') continue;
 
-		// ④ system：本实例的 system prompt，不进转写（反思已在 ① 处理掉）
-		if (entry.role === 'system') continue;
+		// ④ system：第一条是本实例的 system prompt，不进转写；之后的 system 是讨论组公告（建组 / 移除），
+		//    按发生顺序渲染成轻量一行（groupManager.appendEntry 补写的都是这类）
+		if (entry.role === 'system') {
+			if (!seenSystemPrompt) {
+				seenSystemPrompt = true;
+				continue;
+			}
+			blocks.push({ type: 'system', key: entry.id, updatedAt: entry.updatedAt, turn: curTurn(), content: entry.content });
+			continue;
+		}
 
 		// ⑤ 用户发言（根实例 = 用户每轮的原话；子实例的任务在节点头部显示）
 		if (entry.role === 'user') {
 			turn += 1;	// 用户消息 = 新一轮的开始
-			blocks.push({ type: 'user', key: entry.id, updatedAt: entry.updatedAt, turn, content: entry.content, attachments: entry.attachments });
+			// 讨论组补写的条目带着 <role> / <interjection> 标签（给 LLM 看的原文），展示时剥掉标签、还原成头部标记
+			const stripped = stripGroupTags(entry.content);
+			blocks.push({
+				type: 'user',
+				key: entry.id,
+				updatedAt: entry.updatedAt,
+				turn,
+				content: stripped.content,
+				attachments: entry.attachments,
+				speaker: entry.speaker,
+				interjection: entry.interjection || stripped.interjection || undefined,
+			});
 			continue;
 		}
 
@@ -532,7 +562,7 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver
 
 		// 空 assistant（没正文没思考没工具调用）就不出行了，免得界面上多一个空壳
 		if (subBlocks.length === 0 && !entry.usages?.length) continue;
-		blocks.push({ type: 'llm', key: entry.id, updatedAt: entry.updatedAt, turn: curTurn(), subBlocks, usages: entry.usages });
+		blocks.push({ type: 'llm', key: entry.id, updatedAt: entry.updatedAt, turn: curTurn(), subBlocks, usages: entry.usages, speaker: entry.speaker });
 	}
 
 	// 兜底：没被任何工具调用认领的子实例（正常流程不会发生，比如结果结构化字段缺失）
@@ -573,6 +603,24 @@ function parseArgs(raw: string): Record<string, unknown> | undefined {
 	}
 }
 
+/**
+ * 剥掉讨论组补写消息里的展示标签（groupManager.fanout* 写入的原文）：
+ * `<role>当前发言：X</role>` 前缀（分会话里别人的发言）与 `<interjection>用户中途插话</interjection>` 前缀（D6 插话）。
+ * 标签本身是给 LLM 看的，界面上还原成头部标记；entry.speaker / entry.interjection 字段已带同等信息，这里只管正文干净。
+ */
+function stripGroupTags(content: string): { content: string; interjection: boolean } {
+	let rest = content;
+	let interjection = false;
+	const roleMatch = rest.match(/^<role>当前发言：([^<]*)<\/role>/);
+	if (roleMatch) rest = rest.slice(roleMatch[0].length);
+	const interjectionMatch = rest.match(/^<interjection>[^<]*<\/interjection>\n?/);
+	if (interjectionMatch) {
+		interjection = true;
+		rest = rest.slice(interjectionMatch[0].length);
+	}
+	return { content: rest, interjection };
+}
+
 // #endregion
 
 // #region 渲染树 diff
@@ -609,18 +657,23 @@ function diffBlock(old: RenderBlock, nu: RenderBlock): RenderBlock {
 	switch (nu.type) {
 		case 'user': {
 			const o = old as RenderUserBlock;
-			if (o.content === nu.content && o.updatedAt === nu.updatedAt && sameAttachments(o.attachments, nu.attachments)) return old;
+			if (o.content === nu.content && o.updatedAt === nu.updatedAt && o.speaker === nu.speaker && o.interjection === nu.interjection && sameAttachments(o.attachments, nu.attachments)) return old;
 			return nu;
 		}
 		case 'llm': {
 			const o = old as RenderLlmBlock;
 			const subBlocks = diffKeyedArray(o.subBlocks, nu.subBlocks, diffSubBlock, (s) => s.key);
-			if (subBlocks === o.subBlocks && o.usages === nu.usages && o.updatedAt === nu.updatedAt) return old;
+			if (subBlocks === o.subBlocks && o.usages === nu.usages && o.updatedAt === nu.updatedAt && o.speaker === nu.speaker) return old;
 			return { ...nu, subBlocks };
 		}
 		case 'error': {
 			const o = old as RenderErrorBlock;
 			if (o.message === nu.message && o.updatedAt === nu.updatedAt) return old;
+			return nu;
+		}
+		case 'system': {
+			const o = old as RenderSystemBlock;
+			if (o.content === nu.content && o.updatedAt === nu.updatedAt) return old;
 			return nu;
 		}
 		case 'agent': {

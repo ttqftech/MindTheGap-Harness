@@ -476,8 +476,13 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 */
 	function isTurnStart(node: RenderAgentNode, i: number): boolean {
 		const block = node.blocks[i];
-		if (!block || block.type === 'user') return false;
-		return i === 0 || node.blocks[i - 1].type === 'user';
+		if (!block || block.type === 'user' || block.type === 'system') return false;
+		// 讨论组主会话里成员发言自带发言人头部，别再叠一层 AGENT 头
+		if (block.type === 'llm' && block.speaker) return false;
+		// 组公告对回合边界透明：跳过它往前找，用户消息之后仍是回合起点
+		let previous = i - 1;
+		while (previous >= 0 && node.blocks[previous].type === 'system') previous -= 1;
+		return previous < 0 || node.blocks[previous].type === 'user';
 	}
 
 	/** 消息头 / AGENT：指示灯 + AGENT + Agent 名 + 状态标记 */
@@ -533,7 +538,16 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 				{(user) => (
 					<div class={styles['block-userMessage']}>
 						<div class={styles['message-head']}>
-							<span class={styles['message-head-label']}>用户</span>
+							{/* 分会话里补写的别人发言：原文带 <role> 标签，界面上还原成发言人头部 */}
+							<span class={styles['message-head-label']}>
+								{user().speaker && user().speaker !== 'user' ? user().speaker : '用户'}
+							</span>
+							<Show when={user().speaker && user().speaker !== 'user'}>
+								<span class={styles.speakerChip}>成员发言</span>
+							</Show>
+							<Show when={user().interjection}>
+								<span class={styles.interjectionChip}>插话</span>
+							</Show>
 							<span class={styles['message-head-spacer']} />
 							<span class={styles['message-head-time']}>{fmtClock(user().updatedAt)}</span>
 						</div>
@@ -600,6 +614,18 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 			<Match when={blockTypeEquals(block, 'llm')}>
 				{(llm) => (
 					<div class={styles['block-llm']} oncontextmenu={(e) => openLlmBlockMenu(e, llm(), convId())}>
+						{/* 主会话里补写的成员发言：把 §0.3 的「assistant A:」发言人标记还原成块头部 */}
+						<Show when={llm().speaker}>
+							{(speaker) => (
+								<div class={styles['message-head']}>
+									<span class={styles['message-head-dot']} />
+									<span class={`${styles['message-head-label']} ${styles['is-agent']}`}>{speaker()}</span>
+									<span class={styles.speakerChip}>讨论组发言</span>
+									<span class={styles['message-head-spacer']} />
+									<span class={styles['message-head-time']}>{fmtClock(llm().updatedAt)}</span>
+								</div>
+							)}
+						</Show>
 						<Index each={llm().subBlocks}>{(sub) => renderSubBlock(sub, isTail, convId)}</Index>
 						<Show when={llm().usages}>{(usages) => (
 							<>
@@ -618,6 +644,17 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 					<div class={styles['block-error']}>
 						<span>✗</span>
 						<span>{err().message}</span>
+					</div>
+				)}
+			</Match>
+
+			{/* 讨论组公告（建组 / 移除）：常驻消息列表里的独立一行，不是尾部固定 state */}
+			<Match when={blockTypeEquals(block, 'system')}>
+				{(notice) => (
+					<div class={styles.groupNotice}>
+						<span class={styles.groupNoticeLabel}>讨论组</span>
+						<span class={styles.groupNoticeText}>{notice().content}</span>
+						<span class={styles['message-head-time']}>{fmtClock(notice().updatedAt)}</span>
 					</div>
 				)}
 			</Match>
@@ -642,8 +679,10 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 * 下一块是新的 `user`（= 新一轮开始），或者它已经是最后一块（正在进行 / 已结束的一轮）—— 两种都是轮末。
 	 */
 	function isTurnEnd(node: RenderAgentNode, i: number): boolean {
+		// 组公告是独立的一行，不挂运行摘要
+		if (node.blocks[i].type === 'system') return false;
 		const next = node.blocks[i + 1];
-		return !next || next.type === 'user';
+		return !next || next.type === 'user' || next.type === 'system';
 	}
 
 	/**

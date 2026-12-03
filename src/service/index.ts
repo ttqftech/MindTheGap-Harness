@@ -15,7 +15,7 @@
  *   ② SIGINT / SIGTERM（手动 Ctrl+C / 被信号杀）
  */
 
-import { loadSettings, settings, snapshot } from './storage';
+import { loadGroups, loadSettings, settings, snapshot } from './storage';
 import { startHttpServer, gracefulShutdown } from './http-server';
 import { mcpManager } from './mcp/manager';
 import { logMsg } from '../shared/utils';
@@ -26,6 +26,7 @@ const channel =
 	'unknown';
 
 await loadSettings();
+await loadGroups();
 startHttpServer({ channel });
 await mcpManager.syncAll(snapshot(settings.mcpServers)).catch((e) => {
 	logMsg.error(`[service] MCP 同步失败: ${(e as Error).message}`);

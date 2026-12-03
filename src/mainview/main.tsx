@@ -2,6 +2,7 @@ import { render } from 'solid-js/web';
 import App from '@mainview/App/App';
 import { state, actions } from '@mainview/stores';
 import { subscribedConversationIds } from '@mainview/logic/runController';
+import { initGroupChangeStream } from '@mainview/logic/groupChanges';
 import { rpc } from '@mainview/bridges/rpc';
 import '@mainview/styles/global.css';
 import '@mainview/theme/theme.css';
@@ -10,6 +11,9 @@ import '@mainview/theme/theme.css';
 (window as any).__store = { state, actions, subscribedConversationIds };
 
 render(() => <App />, document.getElementById('root')!);
+
+// 组关系广播的常驻连接：空闲窗口也得看到别人建的组（Q9）
+initGroupChangeStream();
 
 // 首屏渲染完成后与 index.html 里的启动动画交棒。
 // 用双 rAF 等首帧真正绘制出来，才置 __bootReady —— 于是「点击退出」只会发生在界面真的在了之后；

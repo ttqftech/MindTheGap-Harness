@@ -7,12 +7,14 @@
 
 import { createSignal, createMemo, createEffect, on, For, Show } from 'solid-js';
 import { state, actions, isConversationAlive, isConversationUnread, hasPermission, serviceOriginLabel } from '@mainview/stores';
-import { showMenu, alertMsgbox, type MenuItem } from '@mainview/bridges/ffboxBridge';
+import { showMenu, alertMsgbox, confirmMsgbox, type MenuItem } from '@mainview/bridges/ffboxBridge';
 import { addFolderViaDialog, newConversation } from '@mainview/logic/appCommands';
 import { disconnect, reconnect } from '@mainview/logic/authController';
 import { useTooltip } from 'ffbox-ui';
 import { folderLabel, getTimeString } from '@shared/utils';
 import type { ConversationSort, UIConversation } from '@mainview/stores';
+import type { DiscussionGroup } from '@shared/agent';
+import GroupPicker, { type GroupPickerRequest } from './GroupPicker';
 import styles from './Sidebar.module.css';
 
 // ⚠️ 「哪个会话还活着」由后端经 ConversationMeta.runStatus（三态）给，前端按会话自己读，
@@ -121,6 +123,43 @@ const SORT_OPTIONS: Array<{ id: ConversationSort; label: string }> = [
 	{ id: 'created', label: '按创建时间' },
 	{ id: 'title', label: '按名称' },
 ];
+
+// #endregion
+
+// #region 讨论组行
+
+/**
+ * 组内会话行（主会话 / 成员共用）：比普通会话行多一个身份徽章（「主」/「会话 A」），
+ * 状态标记 / 悬浮提示 / 右键菜单与普通行同一套。成员显示名来自组数据（入组时分配），标题仍是会话自己的。
+ */
+function GroupConversationRow(props: { conv: UIConversation; badge: string; onMenu: (el: HTMLElement, conv: UIConversation) => void }) {
+	return (
+		<div
+			class={styles.treeItem}
+			classList={{
+				[styles.active]: state.activeConversationId === props.conv.id,
+				[styles['is-running']]: props.conv.runStatus === 'running',
+				[styles['is-waiting']]: props.conv.runStatus === 'waiting',
+				[styles['is-unread']]: !isConversationAlive(props.conv) && isConversationUnread(props.conv.id),
+			}}
+			onclick={() => actions.setActiveConversation(props.conv.id)}
+			oncontextmenu={(e) => {
+				e.preventDefault();
+				props.onMenu(e.currentTarget, props.conv);
+			}}
+			{...useTooltip([
+				`${props.badge}｜${props.conv.title}`,
+				props.conv.description || '',
+				`更新：${getTimeString(new Date(props.conv.updatedAt), false)}`,
+			].filter(Boolean).join('\n'), 'tr')}
+		>
+			<span class={styles['tree-item-marker']} />
+			<span class={styles.treeItemBadge}>{props.badge}</span>
+			<span class={styles['tree-item-title']}>{props.conv.title}</span>
+			<span class={styles['tree-item-time']}>{compactTime(props.conv.updatedAt)}</span>
+		</div>
+	);
+}
 
 // #endregion
 
@@ -239,7 +278,7 @@ export default function Sidebar() {
 		});
 	};
 
-	/** 会话右键菜单：重新生成标题和描述（只按第一句话）+ 删除 */
+	/** 会话右键菜单：重新生成标题和描述（只按第一句话）+ 移出讨论组（组成员）+ 删除 */
 	const openConversationMenu = (el: HTMLElement, conv: UIConversation) => {
 		const menu: MenuItem[] = [
 			{
@@ -250,6 +289,16 @@ export default function Sidebar() {
 					if (!ok) void alertMsgbox('重新生成失败', '没能拿到模型汇总结果，标题与描述保持原样。');
 				}),
 			},
+			...(conv.groupId && conv.groupRole === 'member'
+				? [{
+					type: 'normal' as const,
+					value: 'leave-group',
+					label: '移出讨论组',
+					onClick: () => void actions.leaveGroup(conv.id).then((result) => {
+						if (!result.ok) void alertMsgbox('移出失败', result.error ?? '后端拒绝了这次操作');
+					}),
+				}]
+				: []),
 			{ type: 'separator' },
 			{ type: 'normal', value: 'delete', label: '删除会话', onClick: () => { void actions.deleteConversation(conv.id); } },
 		];
@@ -261,10 +310,55 @@ export default function Sidebar() {
 		});
 	};
 
-	// 会话按 folderId 分组（createMemo 确保 Solid 追踪 state.conversations 变化）
+	// ---- 讨论组（v4）----
+
+	const [groupPicker, setGroupPicker] = createSignal<GroupPickerRequest | null>(null);
+	/** 折叠的组 id（默认全部展开：组本来就少，展开才看得到主会话 + 成员） */
+	const [collapsedGroups, setCollapsedGroups] = createSignal<Set<string>>(new Set());
+	const toggleGroup = (id: string) => {
+		setCollapsedGroups((prev) => {
+			const next = new Set(prev);
+			if (next.has(id)) next.delete(id);
+			else next.add(id);
+			return next;
+		});
+	};
+
+	/** 组右键菜单：添加会话（复用建组弹窗）/ 解散（保留主会话与组）/ 删除（连主会话一起删） */
+	const openGroupMenu = (el: HTMLElement, group: DiscussionGroup) => {
+		const menu: MenuItem[] = [
+			{ type: 'normal', value: 'join', label: '添加会话…', onClick: () => { setGroupPicker({ mode: 'join', groupId: group.id }); } },
+			{ type: 'separator' },
+			{
+				type: 'normal',
+				value: 'dissolve',
+				label: '解散讨论组',
+				onClick: () => void confirmMsgbox('解散讨论组', '成员将全部移出，主会话与历史消息保留，之后还能再加入会话。', '解散', 'primary').then((ok) => {
+					if (ok) void actions.dissolveGroup(group.id);
+				}),
+			},
+			{
+				type: 'normal',
+				value: 'delete-group',
+				label: '删除整个讨论组',
+				onClick: () => void confirmMsgbox('删除整个讨论组', '将解散讨论组并删除主会话（成员会话与各自的历史保留）。此操作不可撤销。', '删除').then((ok) => {
+					if (ok) void actions.deleteGroup(group.id);
+				}),
+			},
+		];
+		const rect = el.getBoundingClientRect();
+		showMenu({
+			menu,
+			type: 'action',
+			triggerRect: { xMin: rect.left, yMin: rect.top, xMax: rect.right, yMax: rect.bottom },
+		});
+	};
+
+	// 会话按 folderId 分组（createMemo 确保 Solid 追踪 state.conversations 变化）；组内会话从普通列表消失，归到上面的讨论组区
 	const conversationsByFolder = createMemo(() => {
 		const map = new Map<string, typeof state.conversations>();
 		for (const conversation of state.conversations) {
+			if (conversation.groupId) continue;
 			const list = map.get(conversation.folderId) || [];
 			list.push(conversation);
 			map.set(conversation.folderId, list);
@@ -302,9 +396,11 @@ export default function Sidebar() {
 						<span style="flex: 1" />
 						<span class={styles['new-task-shortcut']}>Ctrl N</span>
 					</button>
-					{/* 讨论组（Part B 预留）：「新建讨论组」按钮放在「新建会话」下方，比它小一号；
-					    点击弹组建对话框（选主会话 + 成员），会话右键菜单提供「加入讨论组 / 移出讨论组」。
-					    类型已预留：shared/agent.ts 的 DiscussionGroup / ConversationMeta.groupId */}
+					{/* 讨论组（v4）：比「新建会话」小一号；点击弹会话选择框，后端新建主会话 + 写组关系 */}
+					<button class={styles.newGroupBtn} onclick={() => setGroupPicker({ mode: 'create' })}>
+						<NewIcon />
+						<span>新建讨论组</span>
+					</button>
 
 					<div class={styles['list-header']}>
 						<span class={styles['list-header-title']}>会话列表</span>
@@ -324,6 +420,51 @@ export default function Sidebar() {
 
 				{/* 树形目录 */}
 				<div class={styles['sidebar-tree']}>
+					{/* 讨论组区：与会话列表并行；折叠组 = 主会话 + N 个成员（N+1 项） */}
+					<Show when={state.groups.length > 0}>
+						<div class={styles.treeGroupLabel}>讨论组</div>
+						<For each={state.groups}>{(group) => {
+							const main = () => state.conversations.find((c) => c.id === group.mainConversationId);
+							const open = () => !collapsedGroups().has(group.id);
+							return (
+								<div class={styles['tree-folder']}>
+									<div
+										class={styles['tree-folder-header']}
+										onclick={() => toggleGroup(group.id)}
+										oncontextmenu={(e) => {
+											e.preventDefault();
+											openGroupMenu(e.currentTarget, group);
+										}}
+									>
+										<span class={styles['tree-expand-indicator']}>
+											<ChevronIcon open={open()} />
+										</span>
+										<span class={styles['tree-folder-name']}>{group.name || main()?.title || '讨论组'}</span>
+										<span style="flex: 1; min-width: 4px;" />
+										<span class={styles['tree-folder-count']}>{group.members.length + 1}</span>
+									</div>
+									<Show when={open()}>
+										<div class={styles.treeItems}>
+											<Show when={main()}>
+												{(mainConv) => <GroupConversationRow conv={mainConv()} badge="主" onMenu={openConversationMenu} />}
+											</Show>
+											<For each={group.members}>{(member) => {
+												const conv = () => state.conversations.find((c) => c.id === member.conversationId);
+												return (
+													<Show when={conv()}>
+														{(memberConv) => <GroupConversationRow conv={memberConv()} badge={member.displayName.replace('会话 ', '')} onMenu={openConversationMenu} />}
+													</Show>
+												);
+											}}</For>
+											<Show when={group.members.length === 0}>
+												<div class={styles['tree-empty']}>（空组，右键添加会话）</div>
+											</Show>
+										</div>
+									</Show>
+								</div>
+							);
+						}}</For>
+					</Show>
 					<For each={state.folders}>{(folder) => {
 						const conversations = conversationsInFolder(folder.id);
 						return (
@@ -449,6 +590,9 @@ export default function Sidebar() {
 						</span>
 					</button>
 				</div>
+			</Show>
+			<Show when={groupPicker()}>
+				{(request) => <GroupPicker request={request()} onClose={() => setGroupPicker(null)} />}
 			</Show>
 		</div>
 	);

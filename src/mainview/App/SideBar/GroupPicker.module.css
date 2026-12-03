@@ -1,0 +1,136 @@
+/**
+ * 讨论组会话选择弹窗样式：居中卡片 + 可滚动的勾选列表。
+ * 颜色 / 圆角 / 字号全部走设计令牌，深浅色主题自动跟随。
+ */
+
+.overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 900;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background-color: var(--bg-overlay, rgba(0, 0, 0, 0.35));
+}
+.dialog {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	width: 420px;
+	max-width: calc(100vw - 48px);
+	max-height: min(560px, calc(100vh - 64px));
+	padding: 16px;
+	border-radius: var(--r-lg);
+	border: 1px solid var(--border);
+	background-color: var(--bg-panel, var(--bg-sidebar));
+	box-shadow: var(--shadow-popup, 0 8px 32px rgba(0, 0, 0, 0.25));
+	.title {
+		font-size: var(--fs-m);
+		font-weight: 600;
+		color: var(--text-primary-strong);
+	}
+	.nameInput {
+		height: 30px;
+		padding: 0 10px;
+		border-radius: var(--r-md);
+		border: 1px solid var(--border-input);
+		background-color: var(--bg-input);
+		color: var(--text-primary-strong);
+		font-size: var(--fs-s);
+		outline: none;
+		&::placeholder {
+			color: var(--text-disabled);
+		}
+		&:focus {
+			border-color: var(--accent);
+		}
+	}
+	.hint {
+		font-size: var(--fs-xs);
+		color: var(--text-tertiary);
+	}
+	.list {
+		flex: 1;
+		min-height: 80px;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		.item {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 6px 8px;
+			border-radius: var(--r-md);
+			cursor: pointer;
+			transition: background-color var(--dur-fast);
+			&:hover {
+				background-color: var(--bg-hover);
+			}
+			&.checked {
+				background-color: var(--bg-active);
+			}
+			input {
+				flex-shrink: 0;
+				accent-color: var(--accent);
+			}
+			.itemTitle {
+				font-size: var(--fs-s);
+				color: var(--text-primary);
+				white-space: nowrap;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+			.itemDesc {
+				flex: 1;
+				min-width: 0;
+				font-size: var(--fs-xxs);
+				color: var(--text-tip);
+				white-space: nowrap;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+		}
+		.empty {
+			padding: 12px 8px;
+			font-size: var(--fs-s);
+			color: var(--text-disabled);
+		}
+	}
+	.actions {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		.count {
+			font-size: var(--fs-xs);
+			color: var(--text-tertiary);
+		}
+		.cancelBtn,
+		.confirmBtn {
+			height: 30px;
+			padding: 0 14px;
+			border-radius: var(--r-md);
+			font-size: var(--fs-s);
+			transition: background-color var(--dur-fast);
+		}
+		.cancelBtn {
+			border: 1px solid var(--border-input);
+			color: var(--text-secondary);
+			&:hover {
+				background-color: var(--bg-hover);
+			}
+		}
+		.confirmBtn {
+			background-color: var(--accent);
+			color: var(--accent-ink);
+			font-weight: 600;
+			&:hover:not(:disabled) {
+				background-color: var(--accent-hover);
+			}
+			&:disabled {
+				opacity: 0.5;
+				cursor: default;
+			}
+		}
+	}
+}

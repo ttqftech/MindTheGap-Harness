@@ -13,7 +13,7 @@
 import { createStore, produce } from 'solid-js/store';
 import { localSettings, isElectrobunEnv } from '@mainview/bridges/localBridge';
 import * as agentBridge from '@mainview/bridges/agentBridge';
-import type { AgentCtx, ChatConfig, ConversationMeta, ConversationRunStatus, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, VideoQuality } from '@shared/agent';
+import type { AgentCtx, ChatConfig, ConversationMeta, ConversationRunStatus, DiscussionGroup, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, VideoQuality } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { createEmptyOverlay, mergeOverlayCtx, type OverlayCtx } from '@mainview/logic/projection';
@@ -108,6 +108,7 @@ export type AppState = {
 	themeMode: 'light' | 'dark' | 'system';
 	folders: Folder[];
 	conversations: UIConversation[];
+	groups: DiscussionGroup[];	// 讨论组（后端 groups.json 的镜像）；组内会话仍留在 conversations 里，侧栏按 groupId 归拢渲染
 	activeConversationId: string | null;
 	draftFolder: Folder | null;	// 「空白会话」（还没发出第一句话 ⇒ 后端还没有这个会话）选中的工作目录。不落盘、不通知后端。等首句发出时才由 `addFolder()` 落地。null = 本地
 	ui: UIState;
@@ -162,6 +163,7 @@ export const defaultState: AppState = {
 	themeMode: 'system',
 	folders: [{ id: 'local', isLocal: true }],
 	conversations: [],
+	groups: [],
 	activeConversationId: null,
 	draftFolder: null,
 	ui: initialUI,
@@ -455,11 +457,12 @@ function applyChatConfig(patch: Partial<ChatConfig>) {
 export async function loadBackendState(): Promise<void> {
 	console.log('[Store] Harness 设置正在从 Agent Service 读取');
 
-	// ⭐ 一次快照读取代原来 8 个并行的 settings GET；另外三个本来就不是设置类接口
-	const [settingsSnapshot, modes, conversations, serviceHealth] = await Promise.all([
+	// ⭐ 一次快照读取代原来 8 个并行的 settings GET；另外几个本来就不是设置类接口
+	const [settingsSnapshot, modes, conversations, groups, serviceHealth] = await Promise.all([
 		agentBridge.getSettingsSnapshot(),
 		agentBridge.getModes(),
 		agentBridge.getConversations(),
+		agentBridge.getGroups(),
 		agentBridge.health(),
 	]);
 
@@ -475,6 +478,7 @@ export async function loadBackendState(): Promise<void> {
 		setState('mock', settingsSnapshot.mock);
 	}
 	setState('modes', modes);
+	setState('groups', groups);
 	setState('serviceHealth', serviceHealth);
 	// 默认模式必须真的存在于插件里，否则退回第一个可用模式
 	if (modes.length > 0 && !modes.some((m) => m.id === state.chatDefaults.modeId)) {
@@ -525,7 +529,8 @@ export async function loadConversationCtx(conversationId: string, force = false)
  * 不删除是为了避开竞态：拉列表的请求落在「新建会话」响应之前时，新会话还不在这份快照里。
  */
 export async function syncConversationList(): Promise<void> {
-	const list = await agentBridge.getConversations();
+	const [list, groups] = await Promise.all([agentBridge.getConversations(), agentBridge.getGroups()]);
+	setState('groups', groups);
 	setState(
 		'conversations',
 		produce((convs) => {
@@ -715,6 +720,7 @@ export const actions = {
 				rootAgentId: conv.rootAgentId,
 				parentConversationId: conv.parentConversationId,
 				groupId: conv.groupId,
+				groupRole: conv.groupRole,
 			};
 			setState('conversations', (prev) => [uiConv, ...prev]);
 			setState('activeConversationId', conv.id);
@@ -729,6 +735,46 @@ export const actions = {
 		}
 		markConversationRead(id);	// 会话都没了，别把它的未读标记留在 localStorage 里
 		await agentBridge.deleteConversation(id);
+		// 删的可能是组成员 / 主会话：后端会顺手改组关系，拉一次让侧栏归拢跟上
+		void syncConversationList();
+	},
+
+	// ---- 讨论组（v4）：写操作都在后端，前端只做「调接口 → 重拉列表与组」 ----
+
+	/** 建组：后端新建主会话；成功后重拉列表 + 组，并把主会话设为当前会话 */
+	async createGroup(conversationIds: string[], name?: string): Promise<{ ok: boolean; mainConversationId?: string; error?: string }> {
+		const result = await agentBridge.createGroup({ conversationIds, name });
+		if (!result.ok) return { ok: false, error: result.error };
+		await syncConversationList();
+		if (result.mainConversationId) setState('activeConversationId', result.mainConversationId);
+		return { ok: true, mainConversationId: result.mainConversationId };
+	},
+	async joinGroup(groupId: string, conversationIds: string[]): Promise<{ ok: boolean; error?: string }> {
+		const result = await agentBridge.joinGroup(groupId, conversationIds);
+		if (result.ok) await syncConversationList();
+		return result;
+	},
+	async leaveGroup(conversationId: string): Promise<{ ok: boolean; error?: string }> {
+		const result = await agentBridge.leaveGroup(conversationId);
+		if (result.ok) await syncConversationList();
+		return result;
+	},
+	async dissolveGroup(groupId: string): Promise<{ ok: boolean; error?: string }> {
+		const result = await agentBridge.dissolveGroup(groupId);
+		if (result.ok) await syncConversationList();
+		return result;
+	},
+	/** 删除整个讨论组：主会话也会被后端删掉，本地列表同步摘掉它 */
+	async deleteGroup(groupId: string): Promise<{ ok: boolean; error?: string }> {
+		const group = state.groups.find((g) => g.id === groupId);
+		const result = await agentBridge.deleteGroup(groupId);
+		if (!result.ok) return result;
+		if (group) {
+			setState('conversations', (prev) => prev.filter((c) => c.id !== group.mainConversationId));
+			if (state.activeConversationId === group.mainConversationId) setState('activeConversationId', null);
+		}
+		await syncConversationList();
+		return result;
 	},
 	async renameConversation(id: string, title: string) {
 		setState(
