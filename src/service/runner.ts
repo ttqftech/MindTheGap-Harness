@@ -39,7 +39,7 @@ const now = () => Date.now();
 /**
  * 上游「喘口气」就把整轮任务打死，是实测里最贵的一类失败。
  *
- * 网关 idle timeout、502、429 这些都是**瞬时**故障：重试一次基本就过。所以这里统一包一层重试：**所有 callLlm 调用点都走它**（包括反思、finish 解析）。
+ * 网关 idle timeout、502、429 这些都是**瞬时**故障：重试一次基本就过。所以这里统一包一层重试：**所有 callLlm 调用点都走它**（包括反思）。
  * 只在「看起来是瞬时的」错误上重试——参数错、鉴权失败、用户取消都要立刻往外抛，重试试不出来还会让用户在界面上多等半分钟。
  */
 const TRANSIENT_LLM_ERROR = /(timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|socket hang up|fetch failed|terminated|bad gateway|service unavailable|internal server error|InternalServerError|Too Many Requests|\b(429|500|502|503|504)\b)/i;
@@ -79,7 +79,7 @@ const isTransientLlmError = (e: unknown) => {
  * 「这一轮什么都没回来」的判据：无正文、无思考、无工具调用，而且**用量也是 0**。
  *
  * 用量是这里的决定项：模型真选择沉默地收尾（正文空但有输出 token）是合法行为，走原来的结束路径；
- * 只有连 token 都没有才说明是传输层给了个空壳。反思 / finish 解析 / 工具内请求一律不判——
+ * 只有连 token 都没有才说明是传输层给了个空壳。反思 / 工具内请求一律不判——
  * 反思的空输出本来就是「没有缺口」的哨兵。
  */
 const isEmptyAgentTurn = (result: Awaited<ReturnType<typeof callLlm>>, meta: Parameters<typeof callLlm>[1]) =>
@@ -764,10 +764,8 @@ export class AgentRunner {
 		this.busy.add(agentInstanceId);
 
 		let nextTrigger: LlmTriggerReason | null = null;
-		let exitReason: 'ask_user' | 'finish' | 'interrupted' | 'error' | 'await_child' = 'finish';
 		try {
 			if (this.aborted) {
-				exitReason = 'interrupted';
 				this.markInterrupted(instance, '用户取消');
 				return;
 			}
@@ -933,10 +931,8 @@ export class AgentRunner {
 			nextTrigger = await this.dispatchToolUse(instance, def, result.toolCalls, assistantEntryId);
 			this.persist();
 		} catch (e) {
-			exitReason = 'error';
 			const err = e as Error;
 			if (this.aborted || err?.name === 'AbortError') {
-				exitReason = 'interrupted';
 				// 非 cancel 触发的 AbortError 也得保住半截回复；cancel 路径同步阶段已落过，这里按 id 判重
 				this.flushInterruptedOutput();
 				this.markInterrupted(instance, '用户取消');
@@ -981,11 +977,11 @@ export class AgentRunner {
 	 * 每个 call 的结局只有三种，全由 `ToolResult.control` 显式给出：
 	 * - 无 control（普通工具）→ 当场写终态结果、从 pending 摘掉 → 一批走完就重入
 	 * - `ask_user` / `await_child` → 记下挂起原因、留在 pending 里，等 `resolvePendingCall()` 回填
-	 * - `finish` → 走结束路径（可能返回反思轮）
+	 * - `end_turn` → 走结束路径（可能返回反思轮）
 	 */
 	private async dispatchToolUse(instance: AgentInstance, def: AgentDefinition, toolCalls: { id: string; name: string; arguments: Record<string, unknown> }[], assistantEntryId: string): Promise<LlmTriggerReason | null> {
 		const resolved: string[] = [];
-		let finishSummary: string | null = null;
+		let endTurnSummary: string | null = null;
 
 		for (const call of toolCalls) {
 			const reason = typeof call.arguments.reason === 'string' ? (call.arguments.reason as string) : '';
@@ -1018,10 +1014,10 @@ export class AgentRunner {
 				safety: this.safety,
 				signal: this.abortController.signal,
 				delegate: async (agentId, task, title) => this.primitiveDelegate(instance, call.id, agentId, task, title, call.name),
-				finish: async (summary) => ({
+				endTurn: async (summary) => ({
 					success: true,
 					content: summary,
-					control: { kind: 'finish', summary } satisfies ToolControl,
+					control: { kind: 'end_turn', summary } satisfies ToolControl,
 				}),
 				resumePendingChild: async (targetId) => this.primitiveResumePending(instance, call.id, targetId, call.name),
 				resumeCompletedChild: async (targetId, followUp) => this.primitiveResumeCompleted(instance, call.id, targetId, followUp, call.name),
@@ -1044,8 +1040,8 @@ export class AgentRunner {
 			const result = await executeTool(call.name, call.arguments, toolCtx);
 			const control = result.control;
 
-			if (control?.kind === 'finish') {
-				finishSummary = control.summary ?? result.content;
+			if (control?.kind === 'end_turn') {
+				endTurnSummary = control.summary ?? result.content;
 			}
 
 			if (control?.kind === 'ask_user') {
@@ -1091,10 +1087,10 @@ export class AgentRunner {
 		instance.pendingCallIds = (instance.pendingCallIds ?? []).filter((id) => !resolved.includes(id));
 		if (resolved.length > 0) this.lastResolvedCallIds = resolved;
 
-		// finish 是「提交总结」这个动作本身，放在所有工具结果写完之后处理。
-		// 它不重入本实例（finish 即退出），但可能返回反思轮触发类型交给 agentLoop 重入。
-		if (finishSummary !== null) {
-			return await this.endPath(instance, finishSummary);
+		// end_turn 的请求放在所有工具结果写完之后处理：它不重入本实例，
+		// 但可能返回反思轮触发类型交给 agentLoop 重入。
+		if (endTurnSummary !== null) {
+			return await this.endPath(instance, endTurnSummary);
 		}
 
 		// 还有挂起的 call（等用户 / 等子 Agent）就不重入，等 resolvePendingCall() 唤醒
@@ -1888,12 +1884,7 @@ export class AgentRunner {
 	}
 
 	private buildSystemPrompt(instance: AgentInstance, tools: AgentTool[]): string {
-		const rendered = renderSystemPrompt(this.buildPromptContext(instance, tools));
-		// 老模式提示词里普遍写着「必须调用 finish 收尾」。工具已停止下发，这里集中覆盖一次，
-		// 免得模型去找一个不存在的工具；不提 finish 的模式（如 work-v52）一个字都不加。
-		return /\bfinish\b/.test(rendered)
-			? `${rendered}\n\n【收尾协议｜优先于上文】本轮没有下一轮工具调用就自动结束：直接把结论写在回复正文里，不要再调用工具，也不要找 finish（该工具已停止下发）。`
-			: rendered;
+		return renderSystemPrompt(this.buildPromptContext(instance, tools));
 	}
 
 	private mcpSectionFor(tools: AgentTool[]): string {

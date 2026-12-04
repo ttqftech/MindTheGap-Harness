@@ -2,7 +2,7 @@
  * 工具系统 — MindTheGap-Harness
  *
  * 本文件只负责「工具是什么、怎么执行」，不负责「谁来编排」：
- * - 编排类工具（delegate / finish / resume_* / ask_child / ask_user / todo_list_*）的实现就是调用 Runner 注入的编排原语，自己不碰 ctx 的状态机。
+ * - 编排类工具（delegate / resume_* / ask_child / ask_user / todo_list_*）的实现就是调用 Runner 注入的编排原语，自己不碰 ctx 的状态机。
  * - `reason` 由工具层统一注入 JSON Schema 的 required，执行前再从 args 里剥离。
  *
  * 能力过滤：AgentDefinition.ability.tools 白名单（工作流）+ 会话安全档位（chatConfig.safety，安全）+ mcpDisabled 策略（见 getToolsForAgentInstance）。
@@ -48,7 +48,7 @@ export interface ToolContext {
 	signal: AbortSignal;
 	// ---- 编排原语 ----
 	delegate: (agentId: string, task: string, title: string) => Promise<ToolResult>;
-	finish: (summary: string) => Promise<ToolResult>;
+	endTurn: (summary: string) => Promise<ToolResult>;
 	resumePendingChild: (agentInstanceId: string) => Promise<ToolResult>;
 	resumeCompletedChild: (agentInstanceId: string, followUp: string) => Promise<ToolResult>;
 	askChild: (agentInstanceId: string, question: string) => Promise<ToolResult>;
@@ -90,7 +90,7 @@ export interface ToolLlmResult {
 
 /**
  * 工具的副作用等级 —— 安全闸门（`service/safety.ts`）按它决定可见性与放行条件。
- * - `read`：不落盘、不起进程（含编排类：delegate / finish / ask_user / todo_list_*）
+ * - `read`：不落盘、不起进程（含编排类：delegate / ask_user / todo_list_*）
  * - `write`：改盘（file_write / file_append / file_edit / file_delete / file_rename）
  * - `exec`：可以干任何事（shell）
  * - `unknown`：能力不可判定（MCP 远端工具）
@@ -118,7 +118,6 @@ export interface AgentTool<TArgs extends Record<string, unknown> = Record<string
  * 某个实例可见的工具集合。
  * - 不写 allow = 全部内置（减去 deny）；写了 = 只保留 allow 内且不在 deny 内的
  * - 编排类工具（delegate）在达到 maxDepth 时被移除；讨论组内也摘掉 delegate（出组自动恢复）
- * - `finish` 已退休：注册保留（老会话 ctx 里的工具记录还要能渲染），但不再下发给任何实例
  * - 讨论组工具（discussion_join / discussion_leave / list_conversations / pass_turn）只在组内可见
  * - MCP 工具按 mcpDisabled 过滤（agent 级优先，否则回退 mode 级，默认开放）
  * - **安全档位再裁一层**（会话 `chatConfig.safety`，由 Runner 传进来）：只读两档只留 `read`，strict 连 `exec` 也不给；
@@ -146,9 +145,7 @@ export function getToolsForAgentInstance(agentInstance: AgentInstance, agentDefi
 	// 模式没开待办清单 → 不展示对应工具
 	const todoList = mode.todoList;
 	const builtin = allBuiltinTools().filter((t) => {
-		// finish 不再下发：结束由「本轮没有下一轮工具调用」判定，不必让模型再多调一次工具
-		if (t.name === 'finish') return false;
-		// pass_turn 是框架级终止信号，不能因老模式的 allow 白名单而消失；只在组内成员轮次可见
+		// pass_turn 是框架级终止信号，不受模式的 allow 白名单影响；只在组内成员轮次可见
 		if (t.name === 'pass_turn') {
 			return !deny.has(t.name) && inGroup && groupConversation?.groupRole === 'member';
 		}

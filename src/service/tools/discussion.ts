@@ -74,9 +74,9 @@ registerTool({
 		'仅在讨论组中轮到你发言时可用。',
 	parameters: { type: 'object', properties: {} },
 	async execute(_args, ctx) {
-		// 复用 finish 原语收尾（空 summary ⇒ 不触发反思、不产生发言正文）；
+		// 走结束原语收尾（空 summary ⇒ 不触发反思、不产生发言正文）；
 		// 「弃权」由 groupManager 认本轮 assistant 的 toolCalls，不靠模型写「空」。
-		const result = await ctx.finish('');
+		const result = await ctx.endTurn('');
 		return { ...result, content: '本轮弃权，已结束你的轮次。' };
 	},
 });

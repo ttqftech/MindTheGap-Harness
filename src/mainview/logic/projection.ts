@@ -23,7 +23,7 @@ export interface RenderAgentNode {
 	depth: number;
 	status: AgentInstanceStatus;
 	task?: string;	// 该实例的任务（子 Agent 头部显示；根实例 = 用户首条发言）
-	summary?: string;	// 最后一次 finish 的总结
+	summary?: string;	// 最后一次结束路径写下的总结
 	turnRuns: RunUsage[];	// 每一轮发言的消耗，渲染时插在**每一轮的末尾**
 	blocks: RenderBlock[];
 }

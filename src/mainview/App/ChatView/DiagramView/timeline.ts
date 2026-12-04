@@ -143,7 +143,7 @@ const MERGE_GAP_MS = 30000;			// 真实空档短于此就并进相邻活跃段�
 // const GAP_EQUIV_RATIO = 30;			// 一段空档在轴上的等效时长 = 活跃总时长的 1/30（基准宽度下约 30px）
 const GAP_EQUIV_MS = 30000;			// 一段空档在轴上的等效时长 = 活跃总时长的 1/30（基准宽度下约 30px）
 const SEGMENT_FLOOR_RATIO = 45;		// 一段活跃时间的等效时长下限 = 活跃总时长的 1/45，免得整段塌成一个点
-const INSTANT_TOOL_MS = 1;			// 工具耗时不超过这么长（finish 这类秒回工具）按瞬时事件画成圆点
+const INSTANT_TOOL_MS = 1;			// 工具耗时不超过这么长（编排类秒回工具）按瞬时事件画成圆点
 
 /**
  * 轨道定义 —— 顺序就是界面上从上到下的顺序。
@@ -168,7 +168,6 @@ const TRACK_DEFS: TrackDef[] = [
 	{ key: 'tool:web', label: '联网', color: 'hsl(185 55% 38%)' },
 	{ key: 'tool:ask', label: '提问', color: 'hsl(320 55% 48%)' },
 	{ key: 'tool:todo', label: '待办', color: 'hsl(240 40% 55%)' },
-	{ key: 'tool:finish', label: '完成', color: 'hsl(145 45% 40%)' },
 ];
 
 const TRACK_BY_KEY = new Map(TRACK_DEFS.map((def) => [def.key, def]));
@@ -189,7 +188,6 @@ function trackOfTool(name: string): TrackDef {
 	else if (WEB_TOOLS.has(name)) key = 'tool:web';
 	else if (name === 'ask_user') key = 'tool:ask';
 	else if (name.startsWith('todo_list_')) key = 'tool:todo';
-	else if (name === 'finish') key = 'tool:finish';
 	else if (name.startsWith('mcp__')) key = `tool:mcp:${name.split('__')[1] ?? 'unknown'}`;
 	else key = `tool:${name}`;
 
@@ -284,7 +282,7 @@ interface GroupBuild {
  * 递归构造一个 Agent 实例的轨道组，同时把所有块摊平交给上层算时间尺度。
  *
  * ⚠️ 遇到带 `children` 的工具子块时，先建完子组再定这个块的 `endAt` —— 子 Agent 可能比
- *    占位结果晚很久才 finish，delegate 块必须一直延伸到那时候，否则时间轴上会凭空出现一段空白。
+ *    占位结果晚很久才结束，delegate 块必须一直延伸到那时候，否则时间轴上会凭空出现一段空白。
  */
 function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBuild {
 	const allBlocks: TimelineBlock[] = [];
@@ -516,7 +514,7 @@ const TOOL_STATUS_LABEL: Record<string, string> = {
  * 给所有块分配全局事件序号。
  *
  * ⚠️ 遇到 delegate 块必须**立刻**递归它的子组：子 Agent 的整段事件因此紧跟在 delegate 之后，
- *    父实例后续的事件排在子组结束之后。这样 delegate 块的 `seqSlots` 天然覆盖到子 Agent finish，
+ *    父实例后续的事件排在子组结束之后。这样 delegate 块的 `seqSlots` 天然覆盖到子 Agent 结束，
  *    子组渲染在下方时 x 坐标也正好落在父块覆盖的区间里。
  */
 function assignSequence(root: TimelineGroup, byKey: Map<string, TimelineGroup>): number {

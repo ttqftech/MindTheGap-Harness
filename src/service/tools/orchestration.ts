@@ -37,26 +37,6 @@ registerTool({
 });
 
 registerTool({
-	name: 'finish',
-	access: 'read',
-	description:
-		'提交本次工作的总结并结束你这一轮。必须调用它来收尾，而不是把结论写在正文里。' +
-		'总结会被回填给父 Agent，并写进你自己的消息记录。',
-	parameters: {
-		type: 'object',
-		properties: {
-			summary: { type: 'string', description: '总结：做了什么 / 改了哪些文件 / 怎么验证 / 未完成项' },
-		},
-		required: ['summary'],
-	},
-	async execute(args, ctx) {
-		const summary = String(args.summary ?? '').trim();
-		if (!summary) return { success: false, content: 'summary 不能为空' };
-		return ctx.finish(summary);
-	},
-});
-
-registerTool({
 	name: 'resume_pending_child',
 	access: 'read',
 	description:

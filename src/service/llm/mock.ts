@@ -240,15 +240,14 @@ async function handleRequest(req: import('node:http').IncomingMessage, res: Mock
 				}, '该问用户了。');
 				return;
 			}
-			await streamToolCall(res, 'finish', { reason: '用户已答复', summary: '汇总：公网 IP 与天气都已查到。' }, '收尾。');
+			await streamText(res, '汇总：公网 IP 与天气都已查到。', '收尾。');
 			return;
 		}
 
-		// 1.6) 任务清单读写：add → add → read → update(done) → read → finish
+		// 1.6) 任务清单读写：add → add → read → update(done) → read → 正文收尾
 		// 同样按 toolResults 计数，且必须排在「有工具结果 → 给结论」之前，否则第二轮起就被它拦掉。
-		// ⚠️ todo_list_write 只在 `mode.todoList.writable` 为 true 时才会进工具表（code 模式是 true，
-		// daily / empty 是 false），所以这个剧本要在 **code 模式**下跑，
-		// 否则模型侧根本看不到这两个工具，表现为「剧本没生效」而不是报错。
+		// ⚠️ todo_list_write 只在 `mode.todoList.writable` 为 true 时才会进工具表；
+		// 现内置的 work-v52 / empty 都关了待办清单，这个剧本要在打开 todoList 的模式里跑，否则模型侧根本看不到这两个工具，表现为「剧本没生效」而不是报错。
 		if (currentScenario === 'task') {
 			const toolResults = msgs.filter((m) => m.role === 'tool').length;
 			if (toolResults === 0) {
@@ -271,11 +270,11 @@ async function handleRequest(req: import('node:http').IncomingMessage, res: Mock
 				await streamToolCall(res, 'todo_list_read', {}, '再读一次，确认 done 标记写进去了。');
 				return;
 			}
-			await streamToolCall(res, 'finish', { reason: '清单的写入、读取、更新都验过了', summary: '任务清单读写通过：add ×2 → read 全文 → update 标记 done → read 复核。' }, '收尾。');
+			await streamText(res, '任务清单读写通过：add ×2 → read 全文 → update 标记 done → read 复核。', '收尾。');
 			return;
 		}
 
-		// 1.7) 内置正弦 MCP：mcp__sine__sine（30° → 0.5），再 finish 汇总，验 MCP 工具链路
+		// 1.7) 内置正弦 MCP：mcp__sine__sine（30° → 0.5），再正文汇总，验 MCP 工具链路
 		// ⚠️ mode.json 的 mcpDisabled **只管「能不能被看见」**：它过滤的是发给 LLM 的 tools[] 和提示词里的工具清单（getToolsForAgentInstance）。执行层 getTool() 查的是全量动态源，**不过滤能力**。而 mock 是硬编码输出、压根不看 tools 参数
 		// 所以这个剧本在 mcpDisabled:true 下照样跑得通，但那是 mock 的假象：换真模型就看不到这个工具。
 		// ⚠️ 工具名前缀来自 settings.mcpServers 里的 **name**（sanitize 后取首个片段），默认 "sine" → mcp__sine__sine；
@@ -286,7 +285,7 @@ async function handleRequest(req: import('node:http').IncomingMessage, res: Mock
 				await streamToolCall(res, 'mcp__sine__sine', { angle: 30, unit: 'deg', reason: '算一下 30 度的正弦' }, '用户要算正弦，调内置 MCP。');
 				return;
 			}
-			await streamToolCall(res, 'finish', { reason: '正弦值已由 MCP 算出', summary: 'sin(30°) = 0.5，由内置 sine MCP 服务器算出。' }, '拿到结果，收尾。');
+			await streamText(res, 'sin(30°) = 0.5，由内置 sine MCP 服务器算出。', '拿到结果，收尾。');
 			return;
 		}
 
@@ -324,7 +323,7 @@ async function handleRequest(req: import('node:http').IncomingMessage, res: Mock
 			return;
 		}
 
-		// 2.5) 委托剧本：根 delegate → 子 finish → 父 finish（验「子总结回填到 delegate 的工具输出」）
+		// 2.5) 委托剧本：根 delegate → 子正文总结 → 父正文总结（验「子总结回填到 delegate 的工具输出」）
 		// ⚠️ agentId 必须是**插件里真实存在**的子 Agent，否则 delegate 直接失败、根本不会有子实例，
 		// 看起来像「界面不渲染子 Agent」，实际是剧本写错了（曾经写死 'weather'，而 code 模式里只有
 		// explore / plan / engineer / verify / review / websearch）。
@@ -337,7 +336,7 @@ async function handleRequest(req: import('node:http').IncomingMessage, res: Mock
 				}, '先派个子 Agent 摸清结构。');
 				return;
 			}
-			await streamToolCall(res, 'finish', { reason: '任务已完成', summary: '【explore 子 Agent 总结】仓库分三块：src/desktop（主进程壳）、src/service（Service）、src/mainview（渲染进程）、plugins（插件数据）。' }, '整理成总结返回。');
+			await streamText(res, '【explore 子 Agent 总结】仓库分三块：src/desktop（主进程壳）、src/service（Service）、src/mainview（渲染进程）、plugins（插件数据）。', '整理成总结返回。');
 			return;
 		}
 

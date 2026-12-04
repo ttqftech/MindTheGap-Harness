@@ -3,19 +3,6 @@
  *
  * 三层：插件 Plugin → 模式 Mode → Agent 定义 AgentDefinition；
  * 运行时产出一棵 AgentInstance 树。
- *
- * 与 v1 的差异（详见 docs/Agent架构-v2设计.md）：
- * - `AgentName` 字面量联合类型删除，一切 id 都是 string（能力全部外置到数据文件）
- * - `AgentWorkInfo` → `AgentInstance`（携完整消息历史）
- * - `workId` → `agentInstanceId`，`ctx.works` → `ctx.agentInstances`
- * - 新增 `finish` 完成工具、`reflectionCount` 反思、`ask_user` 客户端工具、循环预算
- * - 新增 §8 LLM 层请求日志类型（LlmRequestRecord / LlmPurpose / LlmTrigger）
- *
- * 注意：界面**没有独立的 UI 消息模型**（2026-09-14 起）。渲染完全由 ctx 现算：
- * `src/mainview/logic/projection.ts` 的 `foldCtxToRenderTree()` 从根实例出发，遇到 delegate 工具调用
- * 就下钻到子实例递归渲染。所以这里的 `AgentInstance.messages` 就是唯一的转写真相，
- * 其中带 `uiOnly` 标记的条目只给界面看、不下发给模型。设计稿见
- * `docs/设计-ctx唯一真相与动态投影.md`。
  */
 
 // #region 1. 插件 / 模式 / Agent 定义（磁盘数据模型）
@@ -431,7 +418,7 @@ export interface LlmTool {
 export type AgentInstanceStatus =
 	| 'running'			// 正在模型输出 / 正在跑工具 / 即将重入 agentLoop
 	| 'pending'			// 出循环等待外部事件：等子 Agent、等用户回答、等客户端工具
-	| 'succeeded'			// 已调用 finish 并接受总结（根实例 = 结束本轮）
+	| 'succeeded'			// 已走结束路径并记下总结（根实例 = 结束本轮）
 	| 'failed'			// 出错终止 / 触达循环上限
 	| 'interrupted';		// 用户取消 / 进程退出
 	// 注：'running' 若被中途打断，仍保持 running；下次启动 agentLoop 前统一改 interrupted
@@ -543,7 +530,7 @@ export interface AgentInstance {
 	messages: AgentInstanceMessage[];
 	/** 尚未拿到结果的 tool callId（便于调度器判断是否可重入，可从 messages 推导，这里缓存） */
 	pendingCallIds?: string[];
-	/** 历次 finish 提交的总结（完成后仍可被重新唤醒接续，所以是数组） */
+	/** 历次结束路径写下的总结（完成后仍可被重新唤醒接续，所以是数组） */
 	summaries?: string[];
 	/** 剩余反思次数（创建时 = AgentDefinition.reflectionCount ?? 0） */
 	reflectionsRemaining: number;
@@ -676,7 +663,7 @@ export interface AgentEvent {
  * ⚠️ `structured` 是给**界面**看的（渲染嵌套树 / 成功失败），两者不是一回事，别互相嗅探。
  */
 export type ToolControl =
-	| { kind: 'finish'; summary: string }
+	| { kind: 'end_turn'; summary: string }
 	| { kind: 'ask_user'; args: AskUserArgs }
 	| { kind: 'await_child' };
 

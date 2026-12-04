@@ -298,7 +298,6 @@ const TOOL_USAGE: Record<string, string> = {
 	background_wait: '等一个后台任务结束并取走它的输出（相当于把它当普通 shell 用）',
 	background_stop: '停止一个后台任务（连子进程一起收掉）',
 	delegate: '把子任务委托给其他 Agent（可一次委托多条，并行执行）',
-	finish: '提交本次工作的总结，结束你这一轮',
 	resume_pending_child: '恢复一个被中断 / 挂起的子 Agent',
 	resume_completed_child: '重新唤醒一个已完成的子 Agent，让它接着做',
 	ask_child: '向某个子 Agent 提问（只读它已有的记录，不改变它的状态）',
@@ -379,7 +378,7 @@ function childEntry(agentInstance: AgentInstance): Record<string, unknown> {
  * | `mtgBinaryDir` | MTG 自己的安装目录（**不是**模型的工作区，写盘别往这儿） |
  * | `basePrompt` | 基座提示词正文（**模板里不写这个占位符就不会出现在 system prompt 里**） |
  * | `parentPrompt` `hasParentPrompt` | 父 Agent 下发的任务 |
- * | `tools` `hasTools` `hasTool` | 工具清单（`hasTool.finish` / `hasTool.delegate` …） |
+ * | `tools` `hasTools` `hasTool` | 工具清单（`hasTool.delegate` / `hasTool.shell` …） |
  * | `delegatableAgents` `canDelegate` `depthExhausted` | 委托能力 |
  * | `todoList` `hasTodoList` `todoListEnabled` | 待办清单 |
  * | `children` `hasChildren` | 子实例名册 |
