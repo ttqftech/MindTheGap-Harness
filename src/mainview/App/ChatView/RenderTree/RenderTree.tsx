@@ -1,7 +1,7 @@
 import { Index, For, Show, Switch, Match, createSignal } from 'solid-js';
 import { useTooltip, type MenuItem } from 'ffbox-ui';
 import type { RenderAgentNode, RenderBlock, RenderLlmBlock, RenderSubBlock, RenderToolSub, RunUsage } from '@mainview/logic/projection';
-import { runOfTurn } from '@mainview/logic/projection';
+import { runOfTurn, requestRefOf } from '@mainview/logic/projection';
 import type { UsageEntry, LlmAudioRef } from '@shared/agent';
 import { answerAskUser } from '@mainview/logic/runController';
 import { showMenu } from '@mainview/bridges/ffboxBridge';
@@ -94,7 +94,8 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	/**
 	 * 一个 LLM 块的右键菜单：复制选中 / 复制全文 / 切换原始输出，最后是这次请求的详细信息。
 	 *
-	 * logId 来自该块自己的账本（`usage.logId`）；块还在飞、账本还没落地时置灰。
+	 * 请求定位统一走 `requestRefOf`：讨论组主会话的成员发言按 `source` 去成员会话找日志，
+	 * 普通会话看块自己的账本；两者都还没落地时置灰。
 	 * 菜单挂在鼠标处而不是块上 —— 一次调用的块可能很长，用块矩形会飘到很远。
 	 *
 	 * ⚠️ 必须 `stopPropagation`：子 Agent 的块是**嵌在**父块的 `.block-llm` 里的
@@ -125,8 +126,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 		const textEl = e.target instanceof HTMLElement ? e.target.closest('[data-text-block]') : null;
 		const textKey = textEl?.getAttribute('data-text-block') ?? null;
 
-		const usage = block.usages?.find((u) => u.logId) ?? block.usages?.[0];
-		const logId = usage?.logId;
+		const requestRef = requestRefOf(block, convId);
 
 		const menu: MenuItem[] = [];
 		const selection = window.getSelection()?.toString() ?? '';
@@ -171,9 +171,9 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 			type: 'normal',
 			value: 'export-detail',
 			label: '查看这条 LLM 请求的详细信息…',
-			disabled: !logId,
+			disabled: !requestRef,
 			onClick: () => {
-				if (logId) showRequestDetailMsgbox(convId, logId, usage?.seq);
+				if (requestRef) showRequestDetailMsgbox(requestRef.conversationId, requestRef.logId, requestRef.seq);
 			},
 		});
 

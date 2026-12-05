@@ -8,7 +8,9 @@
  * 做法：
  * - 生命周期：createGroup / joinToGroup / leaveGroup / dissolveGroup / deleteGroup，
  *   每个事件按 §0.3 的三套形态给涉及的会话各写各的 system / user / assistant 副本（独立发号）。
- * - 消息流：fanoutUserMessage / fanoutMemberSpeech 只搬正文，思考 / 工具 / usage 不进别人的 ctx（D3）。
+ * - 消息流：fanoutUserMessage / fanoutMemberSpeech 只搬正文；主会话的成员发言额外带一条只读来源指针
+ *   （来源会话 + 那轮主链账本），让界面不必再靠显示名 + 时间猜它是谁、哪次请求产生的。
+ *   思考 / 工具调用 / 工具结果仍不进别人的 ctx（D3），来源指针由 `toLlmMessages()` 剥掉，不进模型上下文。
  * - 轮转：GroupCoordinator 以主会话的名义注册进 runManager（GroupRunHandle），
  *   按入组顺序逐个成员起真实 Runner（startGroupMemberTurn），endPath 走完才交出发言权（D5）；
  *   最后一轮正文即发言正文，调 `pass_turn` = 本轮弃权（不扇出、不写任何会话，D13）；
@@ -18,7 +20,7 @@
  * runManager 反向依赖这里只能靠注入（groupRunHooks 由 http-server 塞进 initRunManager），避免成环。
  */
 
-import type { AgentInstance, AgentRunRequest, ConversationRunStatus, DiscussionGroup, DiscussionGroupMember, LlmMessage, ModelConfig, ToolResult } from '@shared/agent';
+import type { AgentInstance, AgentRunRequest, ConversationRunStatus, DiscussionGroup, DiscussionGroupMember, GroupSpeechSource, LlmMessage, ModelConfig, ToolResult, UsageEntry } from '@shared/agent';
 import { DEFAULT_THINKING_PARAM } from '@shared/agent';
 import type { GroupRunHooks } from './runner';
 import { ensureConversationRoot, message } from './runner';
@@ -82,7 +84,7 @@ function turnTailPrompt(member: DiscussionGroupMember): string {
 // #region 补写（每条消息在目标会话里独立发号、独立落盘，D2）
 
 /** 往一个会话的根实例 messages 追加一条完整条目，并向该会话的 SSE 发 message_appended */
-function appendEntry(conversationId: string, msg: LlmMessage, extra?: { speaker?: string; interjection?: true }): void {
+function appendEntry(conversationId: string, msg: LlmMessage, extra?: { speaker?: string; interjection?: true; source?: GroupSpeechSource }): void {
 	const ensured = ensureConversationRoot(conversationId);
 	if ('error' in ensured) {
 		logMsg(`[Group] 补写消息失败（${conversationId}）: ${ensured.error}`);
@@ -91,6 +93,7 @@ function appendEntry(conversationId: string, msg: LlmMessage, extra?: { speaker?
 	const entry = message(msg);
 	if (extra?.speaker) entry.speaker = extra.speaker;
 	if (extra?.interjection) entry.interjection = true;
+	if (extra?.source) entry.source = extra.source;
 	ensured.root.messages.push(entry);
 	ensured.root.lastUpdatedAt = Date.now();
 	ensured.ctx.updatedAt = Date.now();
@@ -107,8 +110,8 @@ function fanoutUserMessage(group: DiscussionGroup, text: string, interjection = 
 }
 
 /** 成员发言 → 主会话 assistant + speaker 字段（toLlmMessages 剥字段），其他成员 user + `<role>` 前缀；发言者自己的会话不写（它自己的输出已在自己的 messages 里） */
-function fanoutMemberSpeech(group: DiscussionGroup, speaker: DiscussionGroupMember, text: string): void {
-	appendEntry(group.mainConversationId, { role: 'assistant', content: text }, { speaker: speaker.displayName });
+function fanoutMemberSpeech(group: DiscussionGroup, speaker: DiscussionGroupMember, text: string, source?: GroupSpeechSource): void {
+	appendEntry(group.mainConversationId, { role: 'assistant', content: text }, { speaker: speaker.displayName, source });
 	for (const member of group.members) {
 		if (member.conversationId === speaker.conversationId) continue;
 		appendEntry(member.conversationId, { role: 'user', content: `<role>当前发言：${speaker.displayName}</role>${text}` }, { speaker: speaker.displayName });
@@ -442,7 +445,7 @@ class GroupCoordinator implements GroupRunHandle {
 				if (!group.members.some((m) => m.conversationId === member.conversationId)) continue;	// 轮到一半被移出了
 				const speech = await this.runMemberTurn(member);
 				if (speech) {
-					fanoutMemberSpeech(group, member, speech);
+					fanoutMemberSpeech(group, member, speech.text, speech.source);
 					spokeThisRound = true;
 				}
 				if (this.membershipDirty) break;	// 成员变了 → 重开一圈（新成员立刻有发言权）
@@ -458,7 +461,7 @@ class GroupCoordinator implements GroupRunHandle {
 	}
 
 	/** 跑一个成员的轮次，返回发言正文；哨兵 / 失败 / 中断返回 null（中断会顺手终止整场讨论） */
-	private async runMemberTurn(member: DiscussionGroupMember): Promise<string | null> {
+	private async runMemberTurn(member: DiscussionGroupMember): Promise<{ text: string; source?: GroupSpeechSource } | null> {
 		const conversation = conversations[member.conversationId];
 		if (!conversation) return null;
 		const model = modelForConversation(member.conversationId);
@@ -503,7 +506,13 @@ class GroupCoordinator implements GroupRunHandle {
 			removeSilentTail(root);
 			return null;
 		}
-		return summary;
+		// 本轮最后一次主链请求的账本：只在本轮新追加的消息里倒着找，反思 / 工具内部子请求都不算。
+		// 扇出时把它连同来源会话一起写进主会话那条 assistant 条目，界面就能直接定位日志 / 显示耗时。
+		let usage: UsageEntry | undefined;
+		for (let i = root.messages.length - 1; i >= turnStart && !usage; i--) {
+			usage = root.messages[i].usages?.find((u) => (u.purpose ?? 'agent_loop') === 'agent_loop' && typeof u.input === 'number');
+		}
+		return { text: summary, source: usage ? { conversationId: member.conversationId, usage } : undefined };
 	}
 }
 

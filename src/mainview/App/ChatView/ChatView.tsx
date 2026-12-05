@@ -19,7 +19,7 @@ import { findOption, resolveModeParams, sameParamValue } from '@shared/modeParam
 import { state as appState, actions, getActiveConversation, getProviderById, loadConversationCtx, refreshConversationMeta, getOverlay, getRunError, getStreamTick, resolveConversationCtx } from '@mainview/stores';
 import { diffRenderTree, foldCtxToRenderTree, mergeOverlayCtx } from '@mainview/logic/projection';
 import type { RenderAgentNode } from '@mainview/logic/projection';
-import { collectContextUsage } from '@mainview/logic/contextUsage';
+import { collectContextUsage, rootUsageOf, type ContextUsageRow } from '@mainview/logic/contextUsage';
 import * as agentBridge from '@mainview/bridges/agentBridge';
 import { requestFolderPath } from '@mainview/bridges/localBridge';
 import { startRun, stopRun } from '@mainview/logic/runController';
@@ -34,6 +34,7 @@ import { createOpenState } from './RenderTree/openState';
 import { mediaKindOf } from '@mainview/logic/mediaHash';
 import { MediaTask, type MediaStageState } from '@mainview/logic/mediaTask';
 import { showMediaPreviewMsgbox } from './MediaPreview';
+import { createPlaceholderQuote } from './placeholderQuote';
 import styles from './ChatView.module.css';
 
 /**
@@ -109,12 +110,16 @@ export default function ChatView() {
 	const isGenerating = createMemo(() => getActiveConversation()?.runStatus === 'running');
 	/** 当前查看的会话属于讨论组吗：组内发言由主会话的 coordinator 扇出，附件不参与扇出 */
 	const inDiscussionGroup = createMemo(() => !!getActiveConversation()?.groupId);
+	/** 当前查看的是讨论组的主会话吗：只有它没有自己的 LLM 上下文，用量才要按成员会话汇总 */
+	const isGroupMain = createMemo(() => getActiveConversation()?.groupRole === 'main');
 	/** 组 run 在飞时仍可发话：后端判成插话，只补写消息、不打断当前发言（D6） */
 	const canInterject = createMemo(() => inDiscussionGroup() && isGenerating());
 	/** 发送是否锁住：普通会话在跑时锁，组内放行插话 */
 	const sendLocked = createMemo(() => isGenerating() && !inDiscussionGroup());
 	/** 媒体入口：组内一律不收（扇出只搬正文），运行中 / 发送中也锁住 */
 	const mediaBlocked = createMemo(() => inDiscussionGroup() || isGenerating() || sending());
+	/** 输入框占位符当前展示的名言（随机起步，30s 换一条；具体逻辑与词表见 placeholderQuote.ts） */
+	const placeholderQuote = createPlaceholderQuote();
 	/** 本轮 run 的即时错误（按会话隔离在全局 store，重拉 ctx 后由实例的 interruptReason 接管显示） */
 	const runError = createMemo(() => getRunError(getActiveConversation()?.id ?? ''));
 	/** 当前查看的会话的运行状态原始值（三态），供会话头部按状态显示不同文案 */
@@ -173,16 +178,42 @@ export default function ChatView() {
 	};
 
 	/**
-	 * 根 Agent + 各子 Agent 的上下文用量。
+	 * 上下文用量面板的数据源。
+	 * 普通会话 / 组内成员会话 = 自己这份 ctx 的根 Agent + 各子 Agent
+	 * 讨论组主会话 = 各成员会话各自的根 Agent（主会话跑的只是轮转调度，自己没有 LLM 上下文）
 	 *
-	 * 优先取该实例**最近一次请求的 prompt_tokens + completion_tokens**（`UsageEntry.input` / `output`），
+	 * 取该实例**最近一次主链请求**的 prompt_tokens + completion_tokens（`UsageEntry.input` / `output`），
 	 * 再加上那次调用之后新追加的消息；`≈` 只看本轮是否还在生成（见 `logic/contextUsage.ts`）。
 	 */
-	const contextUsage = createMemo(() =>
-		collectContextUsage(mergedCtx(), (modelId) => contextLimitOfModel(modelId), isGenerating(), resolveConversationCtx),
-	);
-	/** 发送按钮左侧那颗小 chip 只显示根 Agent 的占比，明细放在悬停面板里 */
-	const rootContextUsage = createMemo(() => contextUsage()[0]);
+	const contextUsage = createMemo((): ContextUsageRow[] => {
+		const limitOf = (modelId: string | undefined) => contextLimitOfModel(modelId);
+		if (!isGroupMain()) return collectContextUsage(mergedCtx(), limitOf, isGenerating(), resolveConversationCtx);
+		const group = appState.groups.find((g) => g.id === getActiveConversation()?.groupId);
+		const rows: ContextUsageRow[] = [];
+		for (const member of group?.members ?? []) {
+			// resolveConversationCtx 会读该会话的 tick / overlay，成员自己的流式增量推动这里重算
+			const row = rootUsageOf(resolveConversationCtx(member.conversationId), limitOf, isGenerating(), member.displayName);
+			if (row) rows.push(row);
+		}
+		return rows;
+	});
+	/** 组内成员会话的 ctx 默认没拉（打开主会话只加载主会话自己），补上才有账本可算 */
+	createEffect(() => {
+		if (!isGroupMain()) return;
+		const groupId = getActiveConversation()?.groupId;
+		if (!groupId) return;
+		const group = appState.groups.find((g) => g.id === groupId);
+		for (const member of group?.members ?? []) {
+			const conv = appState.conversations.find((c) => c.id === member.conversationId);
+			if (conv && !conv.agentCtx) void loadConversationCtx(member.conversationId);
+		}
+	});
+	/** chip 取哪一行：普通会话 / 组内成员 = 自己的根 Agent；讨论组主会话 = 各成员里用量最高的那个 */
+	const chipContextUsage = createMemo(() => {
+		const rows = contextUsage();
+		if (!isGroupMain()) return rows[0];
+		return rows.reduce((max, row) => (row.tokens > max.tokens ? row : max), rows[0]);
+	});
 
 	// #region 显示文本
 
@@ -1048,7 +1079,7 @@ export default function ChatView() {
 							? '讨论进行中：发送会作为中途插话写入所有会话，不打断当前发言'
 							: inDiscussionGroup()
 								? '向讨论组发言…（组内不支持附件）'
-								: '描述任务，或输入 / 唤起指令；shift + enter 换行；可粘贴或直接拖入图片 / 视频 / 音频'}
+								: placeholderQuote()}
 						value={inputText()}
 						oninput={(e) => setInputText(e.currentTarget.value)}
 						onkeydown={handleKeyDown}
@@ -1189,18 +1220,22 @@ export default function ChatView() {
 
 						<span class={styles['input-toolbar-spacer']} />
 
-						{/* 上下文用量：发送按钮左边。chip 显示根 Agent 的「长度 · 占比」，悬停弹出根 + 各子 Agent 明细 */}
+						{/* 上下文用量：发送按钮左边。普通会话 / 组内成员显示自己的根 Agent，讨论组主会话显示用量最高的成员；悬停弹出明细 */}
 						<Show when={contextUsage().length > 0}>
 							<div class={styles['ctx-usage']}>
 								<div class={styles['ctx-usage-pop']}>
-									<div class={styles['ctx-usage-title']}>上下文用量（上次请求的输入 + 输出 + 之后新增消息）</div>
+									<div class={styles['ctx-usage-title']}>
+										{isGroupMain()
+											? '各成员会话的上下文用量（上次主链请求的输入 + 输出 + 之后新增消息）'
+											: '上下文用量（上次主链请求的输入 + 输出 + 之后新增消息）'}
+									</div>
 									<For each={contextUsage()}>{(row) => (
 										<div
 											class={styles['ctx-usage-row']}
 											style={{ 'padding-left': `${Math.min(row.depth, 4) * 12}px` }}
 										>
 											<span class={styles['ctx-usage-name']} title={row.agentName}>
-												{row.depth === 0 ? '根 Agent' : row.agentName}
+												{row.label ?? (row.depth === 0 ? '根 Agent' : row.agentName)}
 											</span>
 											<span class={styles['ctx-usage-count']}>
 												{row.estimated ? '≈' : ''}{fmtTokens(row.tokens)}{row.limit ? ` / ${fmtTokens(row.limit)}` : ''}
@@ -1214,9 +1249,12 @@ export default function ChatView() {
 										</div>
 									)}</For>
 								</div>
-								<button class={styles['ctx-usage-chip']} title="根 Agent 的上下文占用；悬停可看每个子 Agent">
+								<button
+									class={styles['ctx-usage-chip']}
+									title={isGroupMain() ? '讨论组主会话：显示用量最高的成员；悬停可看全部成员' : '根 Agent 的上下文占用；悬停可看每个子 Agent'}
+								>
 									<span class={styles['ctx-chip-text']}>
-										ctx {rootContextUsage()!.estimated ? '≈' : ''}{fmtTokens(rootContextUsage()!.tokens)} · {percentText(rootContextUsage()!.percent)}
+										ctx {isGroupMain() ? `${chipContextUsage()!.label} ` : ''}{chipContextUsage()!.estimated ? '≈' : ''}{fmtTokens(chipContextUsage()!.tokens)} · {percentText(chipContextUsage()!.percent)}
 									</span>
 								</button>
 							</div>

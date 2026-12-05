@@ -439,10 +439,20 @@ const endRun = async (conversationId: string) => {
 		}
 		return false;
 	}
+	/** 用户正在查看的会话是不是该会话所在讨论组的**主会话**（成员发言会扇出到主会话，看主会话就等于看过了） */
+	function isViewingGroupMain(conversationId: string): boolean {
+		const activeId = appState.activeConversationId;
+		if (!activeId) return false;
+		const conv = appState.conversations.find((c) => c.id === conversationId);
+		if (!conv?.groupId || conv.groupRole !== 'member') return false;
+		const active = appState.conversations.find((c) => c.id === activeId);
+		return !!active && active.groupId === conv.groupId && active.groupRole === 'main';
+	}
 	// ⚠️ 跑完了但用户没在看这个会话 → 标未读（侧边栏绿点，点开即清）。
-	//   本来就在这个会话的不标 —— 内容就在眼前，等于已经看过了。
-	//   子会话也不标：用户正看着它的祖先会话时，它的内容内联渲染在祖先视图里，同样等于看过了。
-	if (conversationId !== appState.activeConversationId && !isViewingAncestor(conversationId)) markConversationUnread(conversationId);
+	//   本来就在这个会话的不标：内容就在眼前，等于已经看过了。
+	//   子会话　　　　　　不标：用户正看着它的祖先会话时，它的内容内联渲染在祖先视图里，同样等于看过了。
+	//   讨论组成员　　　　不标：用户停在组的主会话时，成员的发言已由后端扇出到主会话视图里，也等于看过了。
+	if (conversationId !== appState.activeConversationId && !isViewingAncestor(conversationId) && !isViewingGroupMain(conversationId)) markConversationUnread(conversationId);
 	// 重拉 ctx（拿「已提交」的内容）+ 刷新 meta（标题 / updatedAt 以后端为准）
 	await loadConversationCtx(conversationId, true);
 };

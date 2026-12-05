@@ -477,6 +477,7 @@ export type AgentInstanceMessage = LlmMessage & {
 	 * 由 runner 在 push 产出物时直接从 callLlm 返回值构造，不再经过全局 emitter 中转。
 	 */
 	usages?: UsageEntry[];
+	source?: GroupSpeechSource;	// 讨论组主会话：这条发言由哪个成员会话、哪次 LLM 请求产生（只读元数据，不进模型上下文）
 };
 
 /** 一次 LLM 请求的账本（真相在 ctx；requestLog.jsonl 只是诊断日志） */
@@ -493,6 +494,17 @@ export interface UsageEntry {
 	durationMs: number;
 	firstChunkMs?: number;			// 从请求发出到第一个 chunk 到达（等待首字节）；老会话 / 没收到 chunk 的请求没有这个值
 	/** agentLoop 本段的小计不落盘：由前端按区间对 usage 条目求和 */
+}
+
+/**
+ * 讨论组主会话里成员发言的来源指针。
+ * 背景：主会话只补写发言正文、没有账本，界面想显示耗时 / 导出当时的请求日志只能靠显示名 + 时间猜。
+ * 做法：成员轮次跑完、扇出正文时，把「来源会话 + 那轮主链账本」一起写进主会话那条 assistant 条目。
+ * 边界：只读元数据，`toLlmMessages()` 会剥掉；不引入共享 messageId，各会话仍独立发号、各写各的副本。
+ */
+export interface GroupSpeechSource {
+	conversationId: string;	// 真正跑过这一轮的成员会话（请求日志在它的 requestLog.jsonl 里）
+	usage: UsageEntry;		// 那轮主链请求的账本快照：logId / seq / 耗时 / 首字节 / token
 }
 
 /** ask_user 工具结果的结构化字段：提问卡片的状态（不再靠字符串比对） */

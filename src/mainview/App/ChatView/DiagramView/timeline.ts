@@ -12,7 +12,7 @@
  * 边界：纯函数，不读 store、不碰 DOM。折叠 / 悬浮 / 右键都由 DiagramView.tsx 决定。
  */
 
-import type { RenderAgentNode, RenderLlmBlock, RenderToolSub } from '@mainview/logic/projection';
+import { requestRefOf, type RenderAgentNode, type RenderLlmBlock, type RenderToolSub } from '@mainview/logic/projection';
 import type { AgentInstanceStatus, UsageEntry } from '@shared/agent';
 
 // #region 类型
@@ -211,6 +211,10 @@ function hashHue(key: string): number {
 function trackByKey(key: string): TrackDef {
 	const known = TRACK_BY_KEY.get(key);
 	if (known) return known;
+	// 讨论组主会话：每个成员各占一条「LLM 响应」轨道，颜色按会话名稳定散列
+	if (key.startsWith('llm:')) {
+		return { key, label: `LLM 响应 · ${key.slice(4)}`, color: `hsl(${hashHue(key)} 58% 38%)` };
+	}
 	return { key, label: key.startsWith('tool:') ? key.slice(5) : key, color: `hsl(${hashHue(key)} 52% 45%)` };
 }
 
@@ -262,10 +266,6 @@ function longestUsage(usages: UsageEntry[] | undefined): UsageEntry | undefined 
 		if (!longest || (u.durationMs ?? 0) > (longest.durationMs ?? 0)) longest = u;
 	}
 	return longest;
-}
-
-function primaryUsage(usages: UsageEntry[] | undefined): UsageEntry | undefined {
-	return usages?.find((u) => u.logId) ?? usages?.[0];
 }
 
 // #endregion
@@ -367,7 +367,12 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 
 		// ⑤ 一次 LLM 调用 = 一个块；工具调用是它的子块，各自单独成块落到自己的轨道
 		const llm = entry as RenderLlmBlock;
-		const spanUsage = longestUsage(llm.usages);
+		// 讨论组主会话里的成员发言：扇出时落的 source 直接给出来原会话 + 那轮主链账本，
+		// 不用再按显示名 / 时间猜；普通会话仍看块自己的账本。两个视图共用 requestRefOf 定位请求日志。
+		const source = llm.source;
+		const ref = requestRefOf(llm, node.conversationId);
+		const usages = source ? [source.usage] : llm.usages;
+		const spanUsage = source?.usage ?? longestUsage(llm.usages);
 		const durationMs = spanUsage?.durationMs ?? 0;
 		const firstChunkMs = spanUsage?.firstChunkMs;
 		const llmEnd = llm.updatedAt;
@@ -376,9 +381,9 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 		const text = llm.subBlocks.filter((s) => s.type === 'text').map((s) => s.content).join('\n\n');
 		const reflected = llm.subBlocks.find((s) => s.type === 'reflection');
 		const isReflection = !!reflected;
-		const usage = primaryUsage(llm.usages);
 		const llmDetail: DetailRow[] = [];
-		if (usageLines(llm.usages)) llmDetail.push({ label: '请求', value: usageLines(llm.usages) });
+		if (llm.speaker) llmDetail.push({ label: '来源会话', value: `${llm.speaker}${source ? ` · ${source.conversationId}` : '（没有来源指针）'}` });
+		if (usageLines(usages)) llmDetail.push({ label: '请求', value: usageLines(usages) });
 		if (firstChunkMs !== undefined && durationMs > 0) {
 			llmDetail.push({
 				label: '耗时拆分',
@@ -392,14 +397,16 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 		push({
 			// 反思按系统消息族单独成轨，但它仍是一次 LLM 调用：账本 / 耗时 / 首字节一律照常带上
 			key: `${path}/${llm.key}`, kind: isReflection ? 'reflection' : 'llm',
-			trackKey: isReflection ? 'reflection' : 'llm',
+			// 讨论组主会话：按发言来源会话各占一条轨道，别把所有成员挤进同一条「LLM 响应」
+			trackKey: llm.speaker && !isReflection ? `llm:${llm.speaker}` : (isReflection ? 'reflection' : 'llm'),
 			label: isReflection ? '反思' : (text ? firstLine(text) : 'LLM 调用'),
-			conversationId: node.conversationId,
+			// 右键导出这次请求的日志：讨论组按来源会话寻址，普通会话按当前会话
+			conversationId: ref?.conversationId ?? node.conversationId,
 			// 老会话 / 没留下账本的反思 durationMs=0，自然降级成瞬时点
 			startAt: llmStart, endAt: llmEnd, timed: durationMs > 0,
 			detail: llmDetail.length ? llmDetail : [{ label: '说明', value: '这次调用没有留下正文与账本' }],
 			copyText: text || reasoning || reflected?.content || '',
-			logId: usage?.logId, usageSeq: usage?.seq,
+			logId: ref?.logId, usageSeq: ref?.seq,
 			childKeys: [],
 			firstChunkAt: firstChunkMs !== undefined && firstChunkMs >= 0 && firstChunkMs < durationMs
 				? llmStart + firstChunkMs : undefined,
@@ -490,6 +497,8 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 }
 
 function trackOrder(key: string): number {
+	// 各成员的 LLM 轨道紧跟在标准「LLM 响应」之后，彼此再按会话名排
+	if (key.startsWith('llm:')) return TRACK_DEFS.findIndex((def) => def.key === 'llm') + 0.5;
 	const index = TRACK_DEFS.findIndex((def) => def.key === key);
 	return index < 0 ? 100 : index;
 }

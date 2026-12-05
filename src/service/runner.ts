@@ -217,7 +217,7 @@ function attachmentAllowed(kind: MediaKind, opts?: { supportsImage?: boolean; su
 function toLlmMessages(entries: AgentInstanceMessage[], opts?: { conversationId?: string; supportsImage?: boolean; supportsVideo?: boolean; supportsAudio?: boolean }): LlmMessage[] {
 	const base = entries
 		.filter((m) => !m.uiOnly)
-		.map(({ id: _id, updatedAt: _updatedAt, uiOnly: _uiOnly, kind: _kind, data: _data, usages: _usages, speaker: _speaker, interjection: _interjection, ...rest }) => rest);
+		.map(({ id: _id, updatedAt: _updatedAt, uiOnly: _uiOnly, kind: _kind, data: _data, usages: _usages, source: _source, speaker: _speaker, interjection: _interjection, ...rest }) => rest);
 	// ⚠️ 压缩必须在这里做（而不是写回 messages）：界面、落盘、sub-agent 回填都读同一份 messages，
 	// 只有「发给模型」这一份可以被裁剪。详见 compactContext 的注释。
 	// return compactContext(base);
