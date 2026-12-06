@@ -20,10 +20,9 @@ import type { MediaTask, MediaStageState } from '@mainview/logic/mediaTask';
 import { IMAGE_QUALITY_OPTIONS, VIDEO_CODEC_OPTIONS, VIDEO_QUALITY_OPTIONS, type ImageQuality, type LlmAttachmentRef, type VideoQuality } from '@shared/agent';
 
 export interface MediaPreviewOptions {
-	/** 真会话 id；空白会话传 DRAFT_MEDIA_CONVERSATION_ID（产物落在全局媒体缓存里） */
-	conversationId: string;
-	/** 与输入框 chip 共享的同一个 handle（指纹 / 上传 / 转码都在它身上，进度同源） */
-	task: MediaTask;
+	conversationId: string;	// 真会话 id；空白会话传 DRAFT_MEDIA_CONVERSATION_ID（产物落在全局媒体缓存里）
+	task: MediaTask;		// 与输入框 chip 共享的同一个 handle（指纹 / 上传 / 转码都在它身上，进度同源）
+	locked?: boolean;		// 只读：发送中这批媒体已定稿，藏起档位选择、只留「关闭」（仍可看转码产物与进度）
 	onApply: (quality: ImageQuality | VideoQuality) => void;
 }
 
@@ -156,7 +155,9 @@ export function showMediaPreviewMsgbox(options: MediaPreviewOptions): void {
 			<div style="width: 100%; display: flex; justify-content: center; margin-top: 12px;">
 				${isAudio
 					? html`<div style="padding: 12px; font-size: 12px; line-height: 1.8; text-align: left; opacity: 0.8;">对于大多数厂商，音频不区分质量档位，token 消耗只与时长相关（≈10 token/s）</div>`
-					: html`<ffbox-radio-list data-direction="row" .list=${radioItems} .value=${state.quality} @change=${onQualityChange}></ffbox-radio-list>`}
+					: options.locked
+						? html`<div style="padding: 12px; font-size: 12px; line-height: 1.8; text-align: left; opacity: 0.8;">正在发送，档位已定稿；等这一轮发完再回来改</div>`
+						: html`<ffbox-radio-list data-direction="row" .list=${radioItems} .value=${state.quality} @change=${onQualityChange}></ffbox-radio-list>`}
 			</div>
 			<div style="margin-top: 10px; font-size: 12px; line-height: 1.6; opacity: 0.85;">
 				${state.info || state.message}
@@ -167,7 +168,7 @@ export function showMediaPreviewMsgbox(options: MediaPreviewOptions): void {
 		</div>
 	`;
 
-	const buttons = isAudio
+	const buttons = isAudio || options.locked
 		? [{ text: '关闭', role: 'cancel' as const }]
 		: [
 			{

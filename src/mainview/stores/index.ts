@@ -741,9 +741,9 @@ export const actions = {
 
 	// ---- 讨论组（v4）：写操作都在后端，前端只做「调接口 → 重拉列表与组」 ----
 
-	/** 建组：后端新建主会话；成功后重拉列表 + 组，并把主会话设为当前会话 */
-	async createGroup(conversationIds: string[], name?: string): Promise<{ ok: boolean; mainConversationId?: string; error?: string }> {
-		const result = await agentBridge.createGroup({ conversationIds, name });
+	/** 建组：后端新建主会话 + 可选空白成员会话；成功后重拉列表 + 组，并把主会话设为当前会话 */
+	async createGroup(conversationIds: string[], name?: string, blankCount = 0): Promise<{ ok: boolean; mainConversationId?: string; error?: string }> {
+		const result = await agentBridge.createGroup({ conversationIds, name, blankCount });
 		if (!result.ok) return { ok: false, error: result.error };
 		await syncConversationList();
 		if (result.mainConversationId) setState('activeConversationId', result.mainConversationId);

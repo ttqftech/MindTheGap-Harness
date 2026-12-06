@@ -329,8 +329,8 @@ export function startHttpServer(options: { channel?: string } = {}) {
 
 			if (req.method === 'POST' && path === '/api/groups') {
 				const body = await readBody(req);
-				const params = JSON.parse(body || '{}') as { conversationIds?: string[]; name?: string };
-				const result = groupManager.createGroup({ conversationIds: params.conversationIds ?? [], name: params.name });
+				const params = JSON.parse(body || '{}') as { conversationIds?: string[]; name?: string; blankCount?: number };
+				const result = groupManager.createGroup({ conversationIds: params.conversationIds ?? [], name: params.name, blankCount: params.blankCount });
 				sendJson(res, result.ok ? 200 : 400, result);
 				return;
 			}

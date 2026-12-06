@@ -742,6 +742,11 @@ export type AgentStreamEvent = StreamEventBase & (
 	| { type: 'message_appended'; agentInstanceId: string; entry: AgentInstanceMessage }
 	/** 讨论组关系变了（建组 / 加人 / 移出 / 解散 / 删组）：全局广播，不代表某个会话有 run 在飞（Q9） */
 	| { type: 'groups_changed' }
+	/**
+	 * 插话顺序归一化把若干条插话向前搬了位置（见 service/interjections.ts）。
+	 * 重排不是增量能表达的，前端收到后按 conversationId 重拉一次 ctx 即可，movedIds 仅供诊断。
+	 */
+	| { type: 'messages_reordered'; agentInstanceId: string; movedIds: string[] }
 	| { type: 'done'; summary: string }
 );
 
@@ -853,6 +858,7 @@ export type LlmTriggerReason =
 	| 'tool_results'			// 回填了一批普通工具结果之后
 	| 'delegate_return'		// 一批子实例进入终态之后
 	| 'answer'			// 用户回答了 client 工具（ask_user）
+	| 'interjection'		// 收尾正文落地后尾部还压着没人回应的插话 → 续跑一轮让模型看到它再答
 	| 'resume'			// 被 resume_* 唤醒
 	| 'reflection';			// 反思轮
 

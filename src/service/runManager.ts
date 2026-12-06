@@ -13,8 +13,8 @@
  *   （父 run 已不在时退化为「直接往父 ctx 补写结果」，只补记录、不驱动任何循环）
  *
  * 取消的两种语义：
- * - 用户给同一会话发新消息（startRun 顶掉旧 run）：**不**级联子会话 —— 子会话继续跑，
- *   父实例的等待被 run() 作废；子会话跑完仍会把真实结局补进父会话记录。
+ * - 用户在 run 在飞时再发消息（startRun）：**不再顶掉旧 run**，而是把消息作为插话追加进当前 run 的上下文
+ *   （与讨论组统一）；要强制重起得先显式 cancel。子会话不受影响，继续跑。
  * - 显式取消（cancelRun：停止按钮 / 删除会话 / 停机）：级联中断所有活着的子会话。
  */
 
@@ -99,18 +99,22 @@ export function aliveRunners(): { id: string; runner: AgentRunner | GroupRunHand
 /**
  * 启动一轮 run（同步核心）。
  *
- * 同一会话已有活着的 run → 先停掉旧的（**不级联子会话**，见文件头），再开新的。
- * 旧 run 的 waitDone 链随后触发 notifyParentOfTerminal：若新 run 已经把根实例置回 running，
- * 那里会因「非终态」跳过 —— 父 Agent 继续等这个子会话的新 run 跑完。
+ * 同一会话已有活着的 run（running 或 waiting）→ **插话**：把这条消息追加进当前 run 的上下文，
+ * 不开新 run、不顶掉旧的（与讨论组插话统一）。顺序归一化与「让模型回应它」由 runner 内部机制处理。
+ * 只有会话空闲时才真正起一轮新 run。要强制重起，先用停止按钮 cancel 再发。
  */
-export function startRun(params: AgentRunRequest): { ok: boolean; conversationId?: string; error?: string } {
+export function startRun(params: AgentRunRequest): { ok: boolean; conversationId?: string; interjection?: boolean; error?: string } {
 	const { conversationId } = params;
 
 	const existing = activeRunners.get(conversationId);
-	// ⚠️ 判据是「run 还活着」（running 或 waiting），不是「正在产出」：用户给**同一个会话**再发一条消息时，即使上一轮还挂在 ask_user 上等回答，也要先停掉旧的那轮。
+	// ⚠️ 判据是「run 还活着」（running 或 waiting），不是「正在产出」：用户在 run 在飞时再发消息 = 插话，不再 cancel + 重起。
 	if (existing && existing.runStatus() !== 'stopped') {
-		existing.cancel();
-		activeRunners.delete(conversationId);
+		if (existing instanceof AgentRunner) {
+			existing.appendInterjection(params.userMessage, params.attachments);
+			return { ok: true, conversationId, interjection: true };
+		}
+		// 理论上到不了这里：组内会话在 http-server 就分流去 handleGroupRun 了，注册表里不会是 GroupRunHandle。
+		return { ok: false, error: '该会话正由讨论组协调，发言请走讨论组入口' };
 	}
 
 	const { runner, error } = createRunner(params, {

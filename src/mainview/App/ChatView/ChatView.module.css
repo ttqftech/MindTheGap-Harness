@@ -288,6 +288,10 @@
 			font-size: var(--fs-m);
 			line-height: 1.8em;
 			color: var(--text-primary);
+			/* 发送中（建会话 / 指纹 / 上传 / 转码）整段输入定稿：文字只读，与附件同一把锁 */
+			&:read-only {
+				cursor: progress;
+			}
 			&::placeholder {
 				color: var(--text-placeholder);
 			}

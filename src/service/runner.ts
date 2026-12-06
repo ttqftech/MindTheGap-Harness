@@ -26,6 +26,7 @@ import { mcpManager } from './mcp/manager';
 import { getMode, isLoaded, listModes, loadAllPlugins, resolveReflectionPrompt } from './plugins/loader';
 import { conversations, ensureConversationDir, getConversationCtxById, settings, snapshot } from './storage';
 import { readAttachmentBase64, attachmentExists } from './attachments';
+import { normalizeInterjections, hasUnansweredInterjection } from './interjections';
 import { logMsg } from '../shared/utils';
 import { renderSystemPrompt, renderStatePrompt, renderEffortPrompt } from './prompt';
 import { applyModeVars, resolveModeVars, type ModeParamSelections } from '../shared/modeParams';
@@ -532,6 +533,31 @@ export class AgentRunner {
 	// #region 启动
 
 	/**
+	 * 用户在 run 在飞时插话：把这条 user 消息追加到根实例尾部（打 `interjection` 标记），不开新 run、不顶掉当前 run。
+	 *
+	 * 背景：普通会话原先「运行中再发消息 = cancel + 重起」，与讨论组的插话语义不一致；统一成插话后，
+	 * 这条消息当场落盘（界面立刻可见、崩溃也不丢），顺序与「让模型真正回应它」交给两个机制：
+	 * - `normalizeInterjectionOrder()` 在 assistant 落盘后 / agentLoop 重入前把它搬到正确位置；
+	 * - 无工具调用的收尾若发现尾部还压着没人回应的插话，续跑一轮（trigger='interjection'）而不是结束。
+	 *
+	 * ⚠️ 实例正挂在 waiting（ask_user / 等子会话）时，插话不打断它：ask 卡片照样能回答 / 跳过，
+	 * 插话只是排进上下文，等 agentLoop 重入时被模型看到。
+	 */
+	appendInterjection(userMessage: string, attachmentRefs?: LlmAttachmentRef[]): void {
+		const instance = this.ctx.agentInstances[this.ctx.rootAgentInstanceId];
+		if (!instance) return;
+		const attachments = (attachmentRefs ?? []).filter((attachment) => !!attachment?.file && attachmentExists(this.conversationId, attachment.file));
+		const content = `<interjection>用户中途插话</interjection>\n${userMessage}`;
+		const entry = message({ role: 'user', content, attachments: attachments.length ? attachments : undefined });
+		entry.interjection = true;
+		instance.messages.push(entry);
+		instance.lastUpdatedAt = now();
+		this.persist();
+		this.emitEvent(instance, 'user_message', { content, attachments });
+		this.emitStream({ type: 'message_appended', agentInstanceId: instance.agentInstanceId, entry });
+	}
+
+	/**
 	 * 发起一轮 run。
 	 * - 会话已有根实例 → **永远沿用**（一个会话一个根实例，历史因此天然完整，见 docs/设计-ctx唯一真相与动态投影.md §3.1）
 	 * - 会话还没有根实例 → 新建，实例树里只有它自己
@@ -770,6 +796,10 @@ export class AgentRunner {
 				return;
 			}
 
+			// 重入前先把插话归位：上一轮可能在「插话已追加、工具结果还没写」之间退出（delegate / 普通工具），
+			// 工具结果随后落盘会把 assistant 与它的结果拆开；这里搬一次，保证下面拼出来的请求里两者仍相邻。
+			this.normalizeInterjectionOrder(instance);
+
 			const limits = this.getModeLimits();
 			instance.rounds += 1;
 			this.ctx.budget.spent += 1;
@@ -916,8 +946,16 @@ export class AgentRunner {
 			});
 			this.emitEvent(instance, 'assistant_message', { text: result.text, toolCallIds: result.toolCalls.map((t) => t.id) });
 
+			// assistant 刚落盘，先把在飞期间插进来的话搬到它后面（那条请求发起时插话还不在场，本就不该看到它）
+			this.normalizeInterjectionOrder(instance);
+
 			// 没有工具调用 → 结束路径（根实例的隐式完成路径；可能返回反思轮）
 			if (result.toolCalls.length === 0) {
+				// 但尾部若还压着没人回应的插话，说明这次收尾没接住用户的中途发言 → 续跑一轮让模型看到它再答，别就此结束
+				if (hasUnansweredInterjection(instance.messages)) {
+					nextTrigger = 'interjection';
+					return;
+				}
 				nextTrigger = await this.endPath(instance, result.text.trim() || '(无输出)');
 				return;
 			}
@@ -1960,6 +1998,21 @@ export class AgentRunner {
 		this.ctx.updatedAt = now();
 		const conversation = conversations[this.conversationId];
 		if (conversation) conversation.agentCtx = this.ctx;
+	}
+
+	/**
+	 * 把这个实例消息列表里的插话搬到正确位置（见 service/interjections.ts）。
+	 * 有搬动就落盘 + 广播 `messages_reordered`（前端据此重拉一次 ctx），返回是否搬动过。
+	 * 调用点：assistant 落盘后、agentLoop 重入前——保证下一次拼请求时插话不会把 assistant 与它的工具结果拆开。
+	 */
+	private normalizeInterjectionOrder(instance: AgentInstance): boolean {
+		const { messages, movedIds } = normalizeInterjections(instance.messages);
+		if (movedIds.length === 0) return false;
+		instance.messages = messages;
+		instance.lastUpdatedAt = now();
+		this.persist();
+		this.emitStream({ type: 'messages_reordered', agentInstanceId: instance.agentInstanceId, movedIds });
+		return true;
 	}
 }
 

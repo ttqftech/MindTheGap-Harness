@@ -45,6 +45,31 @@
 			border-color: var(--accent);
 		}
 	}
+	.blankRow {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: var(--fs-s);
+		color: var(--text-secondary);
+		.blankInput {
+			width: 64px;
+			height: 30px;
+			padding: 0 8px;
+			border-radius: var(--r-md);
+			border: 1px solid var(--border-input);
+			background-color: var(--bg-input);
+			color: var(--text-primary-strong);
+			font-size: var(--fs-s);
+			outline: none;
+			&:focus {
+				border-color: var(--accent);
+			}
+		}
+		.blankHint {
+			font-size: var(--fs-xs);
+			color: var(--text-tertiary);
+		}
+	}
 	.hint {
 		font-size: var(--fs-xs);
 		color: var(--text-tertiary);

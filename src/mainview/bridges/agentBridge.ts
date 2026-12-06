@@ -530,7 +530,7 @@ export async function getGroups(): Promise<DiscussionGroup[]> {
 }
 
 /** 建组：后端新建主会话 + 写组关系 + 各会话补建组 system 消息 */
-export async function createGroup(params: { conversationIds: string[]; name?: string }): Promise<{ ok: boolean; group?: DiscussionGroup; mainConversationId?: string; error?: string }> {
+export async function createGroup(params: { conversationIds: string[]; name?: string; blankCount?: number }): Promise<{ ok: boolean; group?: DiscussionGroup; mainConversationId?: string; error?: string }> {
 	try {
 		return await httpFetch('/api/groups', {
 			method: 'POST',

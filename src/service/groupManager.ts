@@ -8,8 +8,8 @@
  * 做法：
  * - 生命周期：createGroup / joinToGroup / leaveGroup / dissolveGroup / deleteGroup，
  *   每个事件按 §0.3 的三套形态给涉及的会话各写各的 system / user / assistant 副本（独立发号）。
- * - 消息流：fanoutUserMessage / fanoutMemberSpeech 只搬正文；主会话的成员发言额外带一条只读来源指针
- *   （来源会话 + 那轮主链账本），让界面不必再靠显示名 + 时间猜它是谁、哪次请求产生的。
+ * - 消息流：fanoutUserMessage 搬正文 + 用户附件（产物复制到各会话目录），fanoutMemberSpeech 只搬正文；
+ *   主会话的成员发言额外带一条只读来源指针（来源会话 + 那轮主链账本）
  *   思考 / 工具调用 / 工具结果仍不进别人的 ctx（D3），来源指针由 `toLlmMessages()` 剥掉，不进模型上下文。
  * - 轮转：GroupCoordinator 以主会话的名义注册进 runManager（GroupRunHandle），
  *   按入组顺序逐个成员起真实 Runner（startGroupMemberTurn），endPath 走完才交出发言权（D5）；
@@ -20,7 +20,7 @@
  * runManager 反向依赖这里只能靠注入（groupRunHooks 由 http-server 塞进 initRunManager），避免成环。
  */
 
-import type { AgentInstance, AgentRunRequest, ConversationRunStatus, DiscussionGroup, DiscussionGroupMember, GroupSpeechSource, LlmMessage, ModelConfig, ToolResult, UsageEntry } from '@shared/agent';
+import type { AgentInstance, AgentRunRequest, ConversationRunStatus, DiscussionGroup, DiscussionGroupMember, GroupSpeechSource, LlmAttachmentRef, LlmMessage, ModelConfig, ToolResult, UsageEntry } from '@shared/agent';
 import { DEFAULT_THINKING_PARAM } from '@shared/agent';
 import type { GroupRunHooks } from './runner';
 import { ensureConversationRoot, message } from './runner';
@@ -28,6 +28,8 @@ import type { GroupRunHandle } from './runManager';
 import { broadcastToConversation, cancelRun, getRunner, groupChanged, notifyParentOfTerminal, registerGroupRun, startGroupMemberTurn, unregisterGroupRun } from './runManager';
 import { conversations, createConversation, discussionGroups, flushGroups, getConversationCtxById, groupOfConversation, settings, snapshot } from './storage';
 import { getMode } from './plugins/loader';
+import { copyAttachmentToConversation } from './attachments';
+import { normalizeInterjections } from './interjections';
 import * as background from './background';
 import { logMsg } from '@shared/utils';
 
@@ -100,12 +102,36 @@ function appendEntry(conversationId: string, msg: LlmMessage, extra?: { speaker?
 	broadcastToConversation(conversationId, { type: 'message_appended', timestamp: Date.now(), agentInstanceId: ensured.root.agentInstanceId, entry });
 }
 
-/** 用户发言 → 主会话原样 user，成员 `<role>当前发言：user</role>` 前缀（§0.3）；插话另加 `<interjection>` 标签（D6） */
-function fanoutUserMessage(group: DiscussionGroup, text: string, interjection = false): void {
+/**
+ * 把一个会话根实例消息列表里的插话搬到正确位置（见 service/interjections.ts）。
+ * 主会话用：成员发言是轮次跑完才扇出补写的，期间用户插的话会先于那条发言落到主会话尾部，
+ * 而那次成员请求发起时插话还不在场、本就不该看到它 → 扇出后归一化把插话挪到发言之后。
+ * 有搬动就落盘 + 广播 `messages_reordered`（前端据此重拉一次 ctx）。
+ */
+function normalizeConversationInterjections(conversationId: string): void {
+	const ensured = ensureConversationRoot(conversationId);
+	if ('error' in ensured) return;
+	const { messages, movedIds } = normalizeInterjections(ensured.root.messages);
+	if (movedIds.length === 0) return;
+	ensured.root.messages = messages;
+	ensured.root.lastUpdatedAt = Date.now();
+	ensured.ctx.updatedAt = Date.now();
+	broadcastToConversation(conversationId, { type: 'messages_reordered', timestamp: Date.now(), agentInstanceId: ensured.root.agentInstanceId, movedIds });
+}
+
+/** 用户发言 → 主会话原样 user，成员 `<role>当前发言：user</role>` 前缀（§0.3）；插话另加 `<interjection>` 标签（D6）。
+ * 附件随正文一起扇出：引用写进每个会话的同一条 user 消息，产物文件复制到各会话的 attachments/ 目录
+ * （引用按会话目录各读各的，见 copyAttachmentToConversation）；复制失败的引用剥掉，不留空壳。 */
+function fanoutUserMessage(group: DiscussionGroup, text: string, attachments: LlmAttachmentRef[] | undefined, sourceConversationId: string, interjection = false): void {
 	const tag = interjection ? '<interjection>用户中途插话</interjection>\n' : '';
-	appendEntry(group.mainConversationId, { role: 'user', content: `${tag}${text}` }, interjection ? { interjection: true } : undefined);
+	const refsFor = (conversationId: string): LlmAttachmentRef[] | undefined => {
+		if (!attachments?.length) return undefined;
+		const refs = attachments.filter((attachment) => !!attachment?.file && copyAttachmentToConversation(sourceConversationId, conversationId, attachment.file));
+		return refs.length ? refs : undefined;
+	};
+	appendEntry(group.mainConversationId, { role: 'user', content: `${tag}${text}`, attachments: refsFor(group.mainConversationId) }, interjection ? { interjection: true } : undefined);
 	for (const member of group.members) {
-		appendEntry(member.conversationId, { role: 'user', content: `<role>当前发言：user</role>${tag}${text}` }, { speaker: 'user', ...(interjection ? { interjection: true as const } : {}) });
+		appendEntry(member.conversationId, { role: 'user', content: `<role>当前发言：user</role>${tag}${text}`, attachments: refsFor(member.conversationId) }, { speaker: 'user', ...(interjection ? { interjection: true as const } : {}) });
 	}
 }
 
@@ -185,13 +211,26 @@ function newMember(conversationId: string, group: DiscussionGroup): DiscussionGr
 /**
  * 建组：新建主会话（真 conversation，chatConfig 克隆全局默认模板）+ 记录组关系 +
  * 主会话写成员名单 system、每个成员写「你 + 其余成员」system（§0.3）。
+ * 成员来自勾选的已有会话与 `blankCount` 个额外新建的空白会话，两者走同一套入组流程。
  */
-export function createGroup(params: { conversationIds: string[]; name?: string }): { ok: boolean; group?: DiscussionGroup; mainConversationId?: string; error?: string } {
+export function createGroup(params: { conversationIds: string[]; name?: string; blankCount?: number }): { ok: boolean; group?: DiscussionGroup; mainConversationId?: string; error?: string } {
+	// 额外空白会话数夹到 0~20，避免误输入把会话目录写爆；前端输入框同样夹一次
+	const blankCount = Math.max(0, Math.min(20, Math.floor(Number(params.blankCount) || 0)));
 	const ids = [...new Set(params.conversationIds)];
-	if (ids.length === 0) return { ok: false, error: '至少选择一个会话' };
+	if (ids.length === 0 && blankCount === 0) return { ok: false, error: '至少选择一个会话或指定新建空白会话数' };
 	for (const id of ids) {
 		if (!conversations[id]) return { ok: false, error: `会话不存在: ${id}` };
 		if (conversations[id].groupId) return { ok: false, error: `会话 ${conversations[id].title} 已在讨论组中（会话唯一归属）` };
+	}
+
+	// 空白会话在校验通过后才建：与勾选的会话一起入组，补建组 system、分配显示名
+	for (let index = 0; index < blankCount; index++) {
+		const blank = createConversation({
+			title: `空白会话 ${index + 1}`,
+			folderId: 'local',
+			chatConfig: snapshot(settings.chatDefaults),
+		});
+		ids.push(blank.id);
 	}
 
 	const groupId = `g${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -446,6 +485,8 @@ class GroupCoordinator implements GroupRunHandle {
 				const speech = await this.runMemberTurn(member);
 				if (speech) {
 					fanoutMemberSpeech(group, member, speech.text, speech.source);
+					// 成员发言补写进主会话后归一化：把这一轮期间用户插进来、本该排在这次发言之后的话挪到位
+					normalizeConversationInterjections(group.mainConversationId);
 					spokeThisRound = true;
 				}
 				if (this.membershipDirty) break;	// 成员变了 → 重开一圈（新成员立刻有发言权）
@@ -546,15 +587,15 @@ export function handleGroupRun(request: AgentRunRequest): { ok: boolean; convers
 	if (!group) return { ok: false, error: '会话不在讨论组中' };
 	const mainId = group.mainConversationId;
 	const text = request.userMessage?.trim() ?? '';
-	if (!text) return { ok: false, error: '发言内容不能为空' };
+	if (!text && !request.attachments?.length) return { ok: false, error: '发言内容不能为空' };
 
 	const existing = coordinators.get(mainId);
 	if (existing && existing.runStatus() !== 'stopped') {
-		fanoutUserMessage(group, text, true);
+		fanoutUserMessage(group, text, request.attachments, request.conversationId, true);
 		return { ok: true, conversationId: mainId, interjection: true };
 	}
 
-	fanoutUserMessage(group, text);
+	fanoutUserMessage(group, text, request.attachments, request.conversationId);
 	const coordinator = new GroupCoordinator(group.id, mainId, groupMaxRoundsFor(mainId, request.params?.groupMaxRounds));
 	coordinators.set(mainId, coordinator);
 	registerGroupRun(mainId, coordinator);

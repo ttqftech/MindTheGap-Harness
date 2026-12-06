@@ -345,6 +345,12 @@ const handleStreamEvent = (conversationId: string, event: AgentStreamEvent) => {
 	// 组关系广播是全局事件：它落到 per-conversation 订阅上时不能走下面的 runStatus 刷新，
 	// 否则一次建组会把这个会话误标成 running。真正的同步由 groupChanges.ts 的常驻订阅负责。
 	if (event.type === 'groups_changed') return;
+	// 插话被归一化搬到正确位置：重排不是增量能表达的，重拉一次 ctx 让已提交消息按新顺序归位
+	// （在飞 overlay 仍按 id 合并，不受影响）；它也不代表 runStatus 变化，提前返回别去刷运行态。
+	if (event.type === 'messages_reordered') {
+		void loadConversationCtx(conversationId, true);
+		return;
+	}
 	if (event.type === 'done') {
 		void refreshTodoList(conversationId);
 		void endRun(conversationId);
@@ -526,15 +532,17 @@ export interface StartRunParams {
  */
 export async function startRun(params: StartRunParams): Promise<void> {
 	const conversationId = params.conversationId;
-	// 讨论组且组 run 在飞 → 这次发言是**插话**（D6）：后端只补写一条带标签的 user 消息，不起新 run。
+	// run 在飞时再发消息 = **插话**（普通会话与讨论组统一）：后端只把消息追加进当前 run 的上下文，不起新 run。
 	// 不能 beginRun —— 它会清掉在飞 overlay；补写的消息经既有订阅的 message_appended 到达。
 	const conv = appState.conversations.find((c) => c.id === conversationId);
+	const isAlive = (c: typeof conv) => c?.runStatus === 'running' || c?.runStatus === 'waiting';
 	// ⚠️ 组的 run 注册在**主会话**名下，成员会话自己的 runStatus 多半不是 alive；
-	//    按主会话判才不会在插话时误起 beginRun（它会清掉在飞 overlay 并把成员会话标成 running）。
+	//    组内（无论看的是主会话还是成员会话）一律按主会话判，才不会在插话时误起 beginRun
+	//    （它会清掉在飞 overlay 并把成员会话标成 running）。普通会话按自己判。
 	const mainAlive = !!conv?.groupId && appState.conversations.some(
-		(c) => c.groupId === conv.groupId && c.groupRole === 'main' && (c.runStatus === 'running' || c.runStatus === 'waiting'),
+		(c) => c.groupId === conv.groupId && c.groupRole === 'main' && isAlive(c),
 	);
-	const maybeInterjection = !!conv?.groupId && mainAlive;
+	const maybeInterjection = !!conv && (conv.groupId ? mainAlive : isAlive(conv));
 	if (!maybeInterjection) {
 		// ⚠️ beginRun 里也会设一次，这里早设是为了「发请求还没建连」这段极短窗口
 		//   也能立刻看到「运行中」（否则用户点了发送会感觉没反应）。

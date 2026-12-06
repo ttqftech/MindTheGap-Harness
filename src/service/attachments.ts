@@ -193,6 +193,25 @@ export function guessMimeByFileName(file: string): string {
 	return EXT_MIME[ext] ?? 'application/octet-stream';
 }
 
+/**
+ * 讨论组扇出用：把附件产物从来源会话复制到目标会话的 attachments/ 目录。
+ * ctx 里的引用按会话目录各读各的（readAttachmentBase64 / HTTP 预览都按 conversationId 定位），
+ * 所以每个拿到引用的会话都得有一份实体文件；文件名是内容 hash，重名即同内容，已存在就不覆盖。
+ * 返回产物在目标会话里是否可用（来源文件已丢 / 复制失败 = false，调用方据此剥掉空壳引用）。
+ */
+export function copyAttachmentToConversation(sourceConversationId: string, targetConversationId: string, file: string): boolean {
+	if (sourceConversationId === targetConversationId) return attachmentExists(targetConversationId, file);
+	try {
+		const source = attachmentPath(sourceConversationId, file);
+		if (!existsSync(source) || !statSync(source).isFile()) return false;
+		const dest = join(ensureAttachmentsDir(targetConversationId), basename(file));
+		if (!existsSync(dest)) copyFileSync(source, dest);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** 读成 base64（不含 `data:` 前缀）；文件丢了返回 undefined */
 export function readAttachmentBase64(conversationId: string, file: string): string | undefined {
 	try {
