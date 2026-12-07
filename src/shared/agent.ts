@@ -478,6 +478,13 @@ export type AgentInstanceMessage = LlmMessage & {
 	 */
 	usages?: UsageEntry[];
 	source?: GroupSpeechSource;	// 讨论组主会话：这条发言由哪个成员会话、哪次 LLM 请求产生（只读元数据，不进模型上下文）
+	/**
+	 * 讨论组的一次「扇出事务」序号：主会话 + 全部分会话在同一事务里写入的副本共享同一个号。
+	 * 主会话是用户唯一发话入口，它的消息顺序就是整场讨论的逻辑水位线；编辑重跑按这个号
+	 * 把所有会话一起截到同一位置（作废 groupSeq >= S），副本与原文同生同灭、不需要同步机制。
+	 * ⚠️ 组公告 / 系统提示是控制面，不带这个字段 ⇒ 不参与作废。
+	 */
+	groupSeq?: number;
 };
 
 /** 一次 LLM 请求的账本（真相在 ctx；requestLog.jsonl 只是诊断日志） */
@@ -497,14 +504,15 @@ export interface UsageEntry {
 }
 
 /**
- * 讨论组主会话里成员发言的来源指针。
- * 背景：主会话只补写发言正文、没有账本，界面想显示耗时 / 导出当时的请求日志只能靠显示名 + 时间猜。
- * 做法：成员轮次跑完、扇出正文时，把「来源会话 + 那轮主链账本」一起写进主会话那条 assistant 条目。
- * 边界：只读元数据，`toLlmMessages()` 会剥掉；不引入共享 messageId，各会话仍独立发号、各写各的副本。
+ * 讨论组主会话里成员消息镜像的来源指针。
+ * 背景：主会话的 run 是 GroupCoordinator，自己不跑 agentLoop、不拼 payload；成员轮次的完整消息
+ * （思考 / 工具 / 账本 / 正文）由扇出时镜像进主会话，界面想显示耗时 / 导出请求日志得知道原始会话。
+ * 做法：镜像条目一律带上来源会话；发言正文额外带那轮主链账本，其余条目靠自己的 usages 定位。
+ * 边界：只读元数据，`toLlmMessages()` 会剥掉；镜像条目标 `uiOnly`，永不进模型上下文。
  */
 export interface GroupSpeechSource {
 	conversationId: string;	// 真正跑过这一轮的成员会话（请求日志在它的 requestLog.jsonl 里）
-	usage: UsageEntry;		// 那轮主链请求的账本快照：logId / seq / 耗时 / 首字节 / token
+	usage?: UsageEntry;		// 发言正文那轮主链请求的账本快照：logId / seq / 耗时 / 首字节 / token
 }
 
 /** ask_user 工具结果的结构化字段：提问卡片的状态（不再靠字符串比对） */
@@ -700,6 +708,8 @@ export interface ToolResult {
  */
 export interface StreamEventBase {
 	timestamp: number;
+	/** 讨论组：成员轮次的在飞事件镜像到主会话时带上发言人显示名，让主会话在流式期间就显示对的头部 */
+	speaker?: string;
 }
 
 /** 分布式 Omit：后端**构造**事件时不写 timestamp（由 `emitStream` 统一盖一个） */
@@ -1125,6 +1135,7 @@ export interface DiscussionGroup {
 	mainConversationId: string;	// 主会话（不在 members 里）
 	members: DiscussionGroupMember[];	// 成员会话（不含主会话）
 	createdAt: number;
+	seqMigrated?: true;	// 老组已完成 groupSeq 一次性回填（幂等标记，见 service/groupSeqMigration.ts）
 }
 
 // #endregion

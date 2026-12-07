@@ -8,9 +8,11 @@
  * 做法：
  * - 生命周期：createGroup / joinToGroup / leaveGroup / dissolveGroup / deleteGroup，
  *   每个事件按 §0.3 的三套形态给涉及的会话各写各的 system / user / assistant 副本（独立发号）。
- * - 消息流：fanoutUserMessage 搬正文 + 用户附件（产物复制到各会话目录），fanoutMemberSpeech 只搬正文；
- *   主会话的成员发言额外带一条只读来源指针（来源会话 + 那轮主链账本）
- *   思考 / 工具调用 / 工具结果仍不进别人的 ctx（D3），来源指针由 `toLlmMessages()` 剥掉，不进模型上下文。
+ * - 消息流：每次扇出是一个事务，分配一个组内单调递增的 groupSeq，写进本次产生的所有副本。
+ *   fanoutUserMessage 搬正文 + 用户附件（产物复制到各会话目录）；fanoutMemberSpeech 把成员本轮的
+ *   完整消息（思考 / 工具调用 / 工具结果 / 账本 / 正文）镜像进**主会话**，其他成员仍只收正文（D3）。
+ *   镜像条目标 uiOnly、保留原始 id，主会话不跑 agentLoop，永不拼进 payload。
+ *   groupSeq 是编辑重跑的共享水位线：全组按同一序号一起作废、一起重建，副本不需要同步机制。
  * - 轮转：GroupCoordinator 以主会话的名义注册进 runManager（GroupRunHandle），
  *   按入组顺序逐个成员起真实 Runner（startGroupMemberTurn），endPath 走完才交出发言权（D5）；
  *   最后一轮正文即发言正文，调 `pass_turn` = 本轮弃权（不扇出、不写任何会话，D13）；
@@ -20,7 +22,7 @@
  * runManager 反向依赖这里只能靠注入（groupRunHooks 由 http-server 塞进 initRunManager），避免成环。
  */
 
-import type { AgentInstance, AgentRunRequest, ConversationRunStatus, DiscussionGroup, DiscussionGroupMember, GroupSpeechSource, LlmAttachmentRef, LlmMessage, ModelConfig, ToolResult, UsageEntry } from '@shared/agent';
+import type { AgentInstance, AgentInstanceMessage, AgentRunRequest, ConversationRunStatus, DiscussionGroup, DiscussionGroupMember, GroupSpeechSource, LlmAttachmentRef, LlmMessage, ModelConfig, ToolResult, UsageEntry } from '@shared/agent';
 import { DEFAULT_THINKING_PARAM } from '@shared/agent';
 import type { GroupRunHooks } from './runner';
 import { ensureConversationRoot, message } from './runner';
@@ -86,7 +88,7 @@ function turnTailPrompt(member: DiscussionGroupMember): string {
 // #region 补写（每条消息在目标会话里独立发号、独立落盘，D2）
 
 /** 往一个会话的根实例 messages 追加一条完整条目，并向该会话的 SSE 发 message_appended */
-function appendEntry(conversationId: string, msg: LlmMessage, extra?: { speaker?: string; interjection?: true; source?: GroupSpeechSource }): void {
+function appendEntry(conversationId: string, msg: LlmMessage, extra?: { speaker?: string; interjection?: true; source?: GroupSpeechSource; groupSeq?: number }): void {
 	const ensured = ensureConversationRoot(conversationId);
 	if ('error' in ensured) {
 		logMsg(`[Group] 补写消息失败（${conversationId}）: ${ensured.error}`);
@@ -96,10 +98,63 @@ function appendEntry(conversationId: string, msg: LlmMessage, extra?: { speaker?
 	if (extra?.speaker) entry.speaker = extra.speaker;
 	if (extra?.interjection) entry.interjection = true;
 	if (extra?.source) entry.source = extra.source;
+	if (extra?.groupSeq !== undefined) entry.groupSeq = extra.groupSeq;
 	ensured.root.messages.push(entry);
 	ensured.root.lastUpdatedAt = Date.now();
 	ensured.ctx.updatedAt = Date.now();
 	broadcastToConversation(conversationId, { type: 'message_appended', timestamp: Date.now(), agentInstanceId: ensured.root.agentInstanceId, entry });
+}
+
+/**
+ * 本次扇出的组内水位线：以主会话消息里已有的最大 groupSeq 为准 +1。
+ * 主会话是唯一发话入口，它的消息顺序就是整场讨论的逻辑顺序；重启 / 老组回填后接着编号也不会撞号。
+ * ⚠️ 控制面公告不带 groupSeq，不参与编号也不参与作废。
+ */
+function nextGroupSeq(group: DiscussionGroup): number {
+	const ctx = getConversationCtxById(group.mainConversationId);
+	const root = ctx?.agentInstances[ctx.rootAgentInstanceId];
+	let max = 0;
+	for (const entry of root?.messages ?? []) max = Math.max(max, entry.groupSeq ?? 0);
+	return max + 1;
+}
+
+/**
+ * 把成员本轮新增的消息**整轮镜像**进主会话，让主会话能直接看到思考 / 工具调用 / 工具结果 / token 账本。
+ *
+ * ⚠️ 保留原始 id：流式期间成员的在飞事件已按同一批 messageId 镜像进主会话 overlay，
+ *    落盘的 message_appended 会按 id 认领覆盖 —— 流式块无缝变成已提交块，不会出现两遍正文。
+ * ⚠️ uiOnly 是硬约束：主会话现在不跑 agentLoop，但标上它才能保证这些细节永远不会被谁拼进 payload。
+ * 过滤：user 条目（插话归一化可能把它搬进本轮）、没有 kind 的 system（提示词 / 组公告）。
+ * ⚠️ 带 kind 的 system 必须保留：反思条目是 role:'system' + kind:'reflection'，notice 是错误事件，都是细节的一部分。
+ */
+function appendMirroredEntries(conversationId: string, entries: AgentInstanceMessage[], speaker: string, source: GroupSpeechSource, speechSource: GroupSpeechSource, groupSeq: number): boolean {
+	const ensured = ensureConversationRoot(conversationId);
+	if ('error' in ensured) {
+		logMsg(`[Group] 镜像成员消息失败（${conversationId}）: ${ensured.error}`);
+		return false;
+	}
+	const mirrored = entries.filter((entry) => entry.role !== 'user' && !(entry.role === 'system' && !entry.kind));
+	if (mirrored.length === 0) return false;
+	// 本轮最后一条纯正文 assistant = 发言正文，只有它带那轮主链账本（其余条目靠自己的 usages 定位）
+	let lastSpeechIndex = -1;
+	for (let i = 0; i < mirrored.length; i++) {
+		const entry = mirrored[i];
+		if (entry.role === 'assistant' && !entry.toolCalls?.length && !!entry.content?.trim()) lastSpeechIndex = i;
+	}
+	for (let i = 0; i < mirrored.length; i++) {
+		const entry: AgentInstanceMessage = {
+			...snapshot(mirrored[i]),
+			speaker,
+			source: i === lastSpeechIndex && speechSource.usage ? speechSource : source,
+			groupSeq,
+			uiOnly: true,
+		};
+		ensured.root.messages.push(entry);
+		broadcastToConversation(conversationId, { type: 'message_appended', timestamp: Date.now(), agentInstanceId: ensured.root.agentInstanceId, entry });
+	}
+	ensured.root.lastUpdatedAt = Date.now();
+	ensured.ctx.updatedAt = Date.now();
+	return true;
 }
 
 /**
@@ -129,18 +184,28 @@ function fanoutUserMessage(group: DiscussionGroup, text: string, attachments: Ll
 		const refs = attachments.filter((attachment) => !!attachment?.file && copyAttachmentToConversation(sourceConversationId, conversationId, attachment.file));
 		return refs.length ? refs : undefined;
 	};
-	appendEntry(group.mainConversationId, { role: 'user', content: `${tag}${text}`, attachments: refsFor(group.mainConversationId) }, interjection ? { interjection: true } : undefined);
+	const groupSeq = nextGroupSeq(group);
+	appendEntry(group.mainConversationId, { role: 'user', content: `${tag}${text}`, attachments: refsFor(group.mainConversationId) }, { ...(interjection ? { interjection: true as const } : {}), groupSeq });
 	for (const member of group.members) {
-		appendEntry(member.conversationId, { role: 'user', content: `<role>当前发言：user</role>${tag}${text}`, attachments: refsFor(member.conversationId) }, { speaker: 'user', ...(interjection ? { interjection: true as const } : {}) });
+		appendEntry(member.conversationId, { role: 'user', content: `<role>当前发言：user</role>${tag}${text}`, attachments: refsFor(member.conversationId) }, { speaker: 'user', ...(interjection ? { interjection: true as const } : {}), groupSeq });
 	}
 }
 
-/** 成员发言 → 主会话 assistant + speaker 字段（toLlmMessages 剥字段），其他成员 user + `<role>` 前缀；发言者自己的会话不写（它自己的输出已在自己的 messages 里） */
-function fanoutMemberSpeech(group: DiscussionGroup, speaker: DiscussionGroupMember, text: string, source?: GroupSpeechSource): void {
-	appendEntry(group.mainConversationId, { role: 'assistant', content: text }, { speaker: speaker.displayName, source });
+/**
+ * 成员发言 → 主会话镜像整轮消息（含思考 / 工具 / 账本 / 正文），其他成员仍只收正文（D3）；
+ * 发言者自己的会话不写（它自己的输出已在自己的 messages 里，是这轮消息的真相）。
+ * 一次扇出的所有副本共享 groupSeq，编辑重跑时全组按同一水位一起作废。
+ */
+function fanoutMemberSpeech(group: DiscussionGroup, speaker: DiscussionGroupMember, entries: AgentInstanceMessage[], text: string, source?: GroupSpeechSource): void {
+	const groupSeq = nextGroupSeq(group);
+	const plainSource: GroupSpeechSource = { conversationId: speaker.conversationId };
+	const speechSource: GroupSpeechSource = source?.usage ? { conversationId: speaker.conversationId, usage: source.usage } : plainSource;
+	const mirrored = appendMirroredEntries(group.mainConversationId, entries, speaker.displayName, plainSource, speechSource, groupSeq);
+	// 兜底：本轮没有可镜像的条目时，至少把发言正文补进主会话，别让整场讨论丢一条发言
+	if (!mirrored) appendEntry(group.mainConversationId, { role: 'assistant', content: text }, { speaker: speaker.displayName, source: speechSource, groupSeq });
 	for (const member of group.members) {
 		if (member.conversationId === speaker.conversationId) continue;
-		appendEntry(member.conversationId, { role: 'user', content: `<role>当前发言：${speaker.displayName}</role>${text}` }, { speaker: speaker.displayName });
+		appendEntry(member.conversationId, { role: 'user', content: `<role>当前发言：${speaker.displayName}</role>${text}` }, { speaker: speaker.displayName, groupSeq });
 	}
 }
 
@@ -241,7 +306,7 @@ export function createGroup(params: { conversationIds: string[]; name?: string; 
 		groupId,
 		groupRole: 'main',
 	});
-	const group: DiscussionGroup = { id: groupId, name: params.name?.trim() || undefined, mainConversationId: main.id, members: [], createdAt: Date.now() };
+	const group: DiscussionGroup = { id: groupId, name: params.name?.trim() || undefined, mainConversationId: main.id, members: [], createdAt: Date.now(), seqMigrated: true };
 	discussionGroups[groupId] = group;
 
 	for (const id of ids) {
@@ -484,7 +549,7 @@ class GroupCoordinator implements GroupRunHandle {
 				if (!group.members.some((m) => m.conversationId === member.conversationId)) continue;	// 轮到一半被移出了
 				const speech = await this.runMemberTurn(member);
 				if (speech) {
-					fanoutMemberSpeech(group, member, speech.text, speech.source);
+					fanoutMemberSpeech(group, member, speech.entries, speech.text, speech.source);
 					// 成员发言补写进主会话后归一化：把这一轮期间用户插进来、本该排在这次发言之后的话挪到位
 					normalizeConversationInterjections(group.mainConversationId);
 					spokeThisRound = true;
@@ -501,8 +566,8 @@ class GroupCoordinator implements GroupRunHandle {
 		if (!this.cancelled) logMsg(`[Group] 达到轮转上限 ${this.maxRounds} 圈（${this.groupId}），结束本轮讨论`);
 	}
 
-	/** 跑一个成员的轮次，返回发言正文；哨兵 / 失败 / 中断返回 null（中断会顺手终止整场讨论） */
-	private async runMemberTurn(member: DiscussionGroupMember): Promise<{ text: string; source?: GroupSpeechSource } | null> {
+	/** 跑一个成员的轮次，返回发言正文 + 本轮新增的完整消息（供主会话镜像）；哨兵 / 失败 / 中断返回 null（中断会顺手终止整场讨论） */
+	private async runMemberTurn(member: DiscussionGroupMember): Promise<{ text: string; entries: AgentInstanceMessage[]; source?: GroupSpeechSource } | null> {
 		const conversation = conversations[member.conversationId];
 		if (!conversation) return null;
 		const model = modelForConversation(member.conversationId);
@@ -553,7 +618,7 @@ class GroupCoordinator implements GroupRunHandle {
 		for (let i = root.messages.length - 1; i >= turnStart && !usage; i--) {
 			usage = root.messages[i].usages?.find((u) => (u.purpose ?? 'agent_loop') === 'agent_loop' && typeof u.input === 'number');
 		}
-		return { text: summary, source: usage ? { conversationId: member.conversationId, usage } : undefined };
+		return { text: summary, entries: root.messages.slice(turnStart), source: usage ? { conversationId: member.conversationId, usage } : undefined };
 	}
 }
 
@@ -601,6 +666,29 @@ export function handleGroupRun(request: AgentRunRequest): { ok: boolean; convers
 	registerGroupRun(mainId, coordinator);
 	void coordinator.drive();
 	return { ok: true, conversationId: mainId };
+}
+
+// #endregion
+
+// #region SSE 镜像（成员在飞事件 → 主会话）
+
+/**
+ * 组内成员轮次的在飞事件要不要镜像到主会话、镜像到哪儿。
+ *
+ * ⚠️ 只在主会话协调器确实在飞时返回：成员在组外自己跑（入组前的历史 run / 退组后的独立 run）
+ *    不该把内容泼进主会话。返回的 rootAgentInstanceId 是**主会话**根实例 id —— 镜像事件改写成它，
+ *    前端才会把增量写进主会话自己的 overlay，而不是一棵 fold 找不到的孤儿实例。
+ */
+export function groupMirrorTarget(conversationId: string): { mainConversationId: string; rootAgentInstanceId: string; speaker: string } | null {
+	const group = groupOfConversation(conversationId);
+	if (!group) return null;
+	const coordinator = coordinators.get(group.mainConversationId);
+	if (!coordinator || coordinator.runStatus() === 'stopped') return null;
+	const member = group.members.find((m) => m.conversationId === conversationId);
+	if (!member) return null;
+	const ctx = getConversationCtxById(group.mainConversationId);
+	if (!ctx?.rootAgentInstanceId) return null;
+	return { mainConversationId: group.mainConversationId, rootAgentInstanceId: ctx.rootAgentInstanceId, speaker: member.displayName };
 }
 
 // #endregion

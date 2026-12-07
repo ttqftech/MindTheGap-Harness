@@ -16,6 +16,7 @@
  */
 
 import { loadGroups, loadSettings, settings, snapshot } from './storage';
+import { migrateGroupSeq } from './groupSeqMigration';
 import { startHttpServer, gracefulShutdown } from './http-server';
 import { mcpManager } from './mcp/manager';
 import { logMsg } from '../shared/utils';
@@ -27,6 +28,7 @@ const channel =
 
 await loadSettings();
 await loadGroups();
+migrateGroupSeq();	// 老讨论组补 groupSeq 水位线（幂等，见 groupSeqMigration.ts）
 startHttpServer({ channel });
 await mcpManager.syncAll(snapshot(settings.mcpServers)).catch((e) => {
 	logMsg.error(`[service] MCP 同步失败: ${(e as Error).message}`);

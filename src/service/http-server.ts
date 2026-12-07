@@ -89,7 +89,38 @@ function readBody(req: IncomingMessage): Promise<string> {
 	});
 }
 
+/** 只镜像「内容增量」：控制类事件一律不转发，否则主会话会被成员轮次的 done 提前收尾、被 agent_start 抢走根节点 */
+const GROUP_MIRRORED_EVENTS = new Set<string>([
+	'text', 'reasoning', 'tool_start', 'tool_end', 'usage', 'reflection_start', 'reflection_chunk',
+]);
+
+/**
+ * 讨论组成员轮次的在飞内容镜像一份到主会话。
+ *
+ * 主会话是用户唯一在看的视图，它要看到思考 / 工具调用 / token 条目逐条冒出来，
+ * 而不是等轮次跑完只收到一句正文。事件的 agentInstanceId 改写成主会话根实例 id，
+ * 前端才会把增量写进主会话自己的 overlay（沿用 applyEvent 那张翻译表、按 messageId 归位）。
+ */
+function mirrorGroupStream(conversationId: string, event: AgentStreamEvent): void {
+	if (!GROUP_MIRRORED_EVENTS.has(event.type)) return;
+	const target = groupManager.groupMirrorTarget(conversationId);
+	if (!target) return;
+	const clients = sseClients.get(target.mainConversationId);
+	if (!clients || clients.size === 0) return;
+	const mirrored = { ...event, agentInstanceId: target.rootAgentInstanceId, speaker: target.speaker } as AgentStreamEvent;
+	const payload = `data: ${JSON.stringify(mirrored)}\n\n`;
+	for (const res of clients) {
+		try {
+			res.write(payload);
+		} catch {
+			// 客户端已断开
+		}
+	}
+}
+
 export function broadcastAgentStream(conversationId: string, event: AgentStreamEvent) {
+	// ⚠️ 必须放在下面「本会话没有订阅者」的提前返回之前：主会话有人看、成员会话没人看是常态
+	mirrorGroupStream(conversationId, event);
 	const clients = sseClients.get(conversationId);
 	if (!clients || clients.size === 0) return;
 	const payload = `data: ${JSON.stringify(event)}\n\n`;

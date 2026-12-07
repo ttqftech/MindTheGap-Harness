@@ -371,7 +371,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 		// 不用再按显示名 / 时间猜；普通会话仍看块自己的账本。两个视图共用 requestRefOf 定位请求日志。
 		const source = llm.source;
 		const ref = requestRefOf(llm, node.conversationId);
-		const usages = source ? [source.usage] : llm.usages;
+		const usages = source?.usage ? [source.usage] : llm.usages;
 		const spanUsage = source?.usage ?? longestUsage(llm.usages);
 		const durationMs = spanUsage?.durationMs ?? 0;
 		const firstChunkMs = spanUsage?.firstChunkMs;

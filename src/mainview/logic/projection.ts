@@ -169,18 +169,19 @@ export interface RequestRef {
 /**
  * 从 LLM 块解析出「去哪个会话、查哪条请求日志」—— 聊天视图与图示模式共用。
  *
- * 讨论组主会话里的成员发言只有扇出补写的正文，日志和账本都在成员会话里，
- * 由扇出时落的 `source` 直接指过去；普通会话（以及没有来源指针的块）则看自己那份账本 + 当前会话 id。
+ * 讨论组主会话里的成员消息是**镜像**：块画在主会话的树上，请求日志却存在成员会话里。
+ * 所以只要带 `source`，寻址一律用 `source.conversationId`；优先用发言正文那条主链账本，
+ * 其余镜像条目用自己那份 `usages`。普通会话（没有来源指针）才看当前会话 id。
  * 边界：只产出定位信息，不发请求；弹窗与读取交给 `RenderTree/requestDetail.ts`。
  */
 export function requestRefOf(block: { source?: GroupSpeechSource; usages?: UsageEntry[] }, currentConversationId: string): RequestRef | undefined {
 	const source = block.source;
-	if (source?.usage.logId) {
+	if (source?.usage?.logId) {
 		return { conversationId: source.conversationId, logId: source.usage.logId, seq: source.usage.seq };
 	}
 	const usage = block.usages?.find((u) => u.logId) ?? block.usages?.[0];
 	if (!usage?.logId) return undefined;
-	return { conversationId: currentConversationId, logId: usage.logId, seq: usage.seq };
+	return { conversationId: source?.conversationId ?? currentConversationId, logId: usage.logId, seq: usage.seq };
 }
 
 export interface RenderErrorBlock extends BlockBase {
@@ -443,6 +444,9 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver
 					remaining: (entry.data as ReflectionInfo | undefined)?.remaining,
 				}],
 				usages: entry.usages,
+				// 讨论组主会话里镜像过来的反思：头部与请求日志寻址同样要跟着来源会话走
+				speaker: entry.speaker,
+				source: entry.source,
 			});
 			continue;
 		}

@@ -143,8 +143,13 @@ function applyEvent(draft: OverlayCtx, event: AgentStreamEvent): void {
 	const entryOf = (instanceId: string, messageId: string, seed: () => AgentInstanceMessage): AgentInstanceMessage => {
 		const messages = messagesOf(instanceId);
 		const existing = messages.find((m) => m.id === messageId);
-		if (existing) return existing;
+		if (existing) {
+			// 讨论组镜像事件带发言人：流式期间主会话就显示对的头部，落盘后 message_appended 带同样的字段盖过来
+			if (event.speaker) existing.speaker = event.speaker;
+			return existing;
+		}
 		const created = seed();
+		if (event.speaker) created.speaker = event.speaker;
 		messages.push(created);
 		return created;
 	};
