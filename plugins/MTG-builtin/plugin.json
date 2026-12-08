@@ -2,9 +2,12 @@
   "id": "MTG-builtin",
   "name": "MTG 内置插件",
   "version": "0.7.0",
-  "description": "MindTheGap-Harness 内置能力包：只保留「通用」（work-v52）与「空」（empty）两个模式。依赖已下架的 finish 工具的老模式已归档到 docs/备份-老模式/，不再装载。",
+  "description": "MindTheGap-Harness 内置能力包：通用 work-v62（推荐）、work-v61（v62 的 A/B 基线）、work-v63（四档验证梯度实验臂）、work-v64（预算呈现简化实验臂）与空模式。effortPrompt 基座已删除，工作模式落点由 form 的「工作模式位置」开关决定；v52 及依赖 effort.md / finish 的老模式已归档到 docs/备份-老模式/，不再装载。",
   "modes": [
-    "work-v52",
+    "work-v62",
+    "work-v61",
+    "work-v64",
+    "work-v63",
     "empty"
   ]
 }

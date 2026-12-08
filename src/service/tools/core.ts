@@ -184,7 +184,7 @@ export function withReasonParam(tool: AgentTool): LlmTool {
 		required?: string[];
 	};
 	params.properties = {
-		reason: { type: 'string', description: '简述你调用这个工具要做什么（描述将用于界面展示和权限审核）' },
+		reason: { type: 'string', description: '这次调用要做什么（界面展示 + 权限审核）' },
 		...(params.properties ?? {}),
 	};
 	params.required = ['reason', ...(params.required ?? []).filter((r) => r !== 'reason')];

@@ -572,26 +572,6 @@ export function renderSystemPrompt(ctx: PromptContext): string {
 }
 
 /**
- * 渲染「强度指令」。
- *
- * 模板优先级：**Agent 级 `effortFile` > 模式级 `effort.md`**（存在即整份替换，不做拼接）。
- * Agent 级存在的理由：不同角色的能力范围不同（核对员没有写盘、勘查员不委托），
- * 通用文案只能写到「大家都成立」的粒度；而强度指令本身又不该为了按角色区分而在
- * 每份 `prompt.state.md` 里各抄一遍 —— 那些文件是**每轮状态**（边沿语义），不是恒定约束。
- *
- * ⭐ 与 `prompt.state.md` 一样拼在**请求尾部**而不是写进 system prompt：
- * 提示词缓存是「tools → system → messages」的前缀结构，改 system 一个字 = 后面整段历史全部 miss；
- * 改尾部消息则只影响尾部自己。强度因此可以**在会话中途切换而不炸掉缓存**。
- *
- * 模板里能读到 `{{#if isRoot}}`、`{{ intensity }}` 等全部作用域变量。
- */
-export function renderEffortPrompt(ctx: PromptContext): string {
-	const template = ctx.def.effortPrompt || ctx.mode.effortPrompt || '';
-	if (!template.trim()) return '';
-	return tidyTemplateText(renderTemplate(template, buildPromptScope(ctx)));
-}
-
-/**
  * 渲染动态状态提示词（`prompt.state.md`），仅在内容非空时由调用方拼入 LLM 请求尾部。
  * 不写入 instance.messages，以保持首条 system 消息不变从而利用 KV Cache。
  *
@@ -604,6 +584,21 @@ export function renderStatePrompt(ctx: PromptContext): { content: string; snapsh
 	const content = tidyTemplateText(renderTemplate(template, scope));
 	const snapshot = (scope._stateSnapshot ?? {}) as Record<string, string>;
 	return { content, snapshot };
+}
+
+/**
+ * 渲染反思轮的 system 提示词（`reflection.md`）。
+ *
+ * ⚠️ 2026-11-11 修：此前 `reflect()` 把 `resolveReflectionPrompt().text` **原文**直接当 system
+ * 发给 LLM，文件里的 `{{!-- --}}` / `{{#if ...}}` 全都没渲染就进了模型。反思提示词与 system /
+ * state 一样是模板，必须走同一套 `renderTemplate` + `tidyTemplateText`。
+ *
+ * 它复用 `buildPromptScope(ctx)`，所以模板里能读到 `{{ rounds }}` / `{{ budgetWarn }}` 等；
+ * 但反思是**一次性的独立请求**，不写进 instance.messages，不影响缓存前缀。
+ */
+export function renderReflectionPrompt(ctx: PromptContext, template: string): string {
+	if (!template.trim()) return '';
+	return tidyTemplateText(renderTemplate(template, buildPromptScope(ctx)));
 }
 
 // #endregion

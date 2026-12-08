@@ -1,0 +1,13 @@
+{
+	"id": "general",
+	"name": "通用助手",
+	"description": "不预设任务类型：能直接答就答，需要动文件就调工具；能力范围由框架与档位决定",
+	"promptFile": "prompt.md",
+	"reflectionCount": "[rMain]",
+	"delegatable": "[roleAgents]",
+	"ability": {
+		"tools": {
+			"allow": "[visibleTools]"
+		}
+	}
+}

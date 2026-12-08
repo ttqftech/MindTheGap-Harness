@@ -28,7 +28,7 @@ import { conversations, ensureConversationDir, getConversationCtxById, settings,
 import { readAttachmentBase64, attachmentExists } from './attachments';
 import { normalizeInterjections, hasUnansweredInterjection } from './interjections';
 import { logMsg } from '../shared/utils';
-import { renderSystemPrompt, renderStatePrompt, renderEffortPrompt } from './prompt';
+import { renderSystemPrompt, renderStatePrompt, renderReflectionPrompt } from './prompt';
 import { applyModeVars, resolveModeVars, type ModeParamSelections } from '../shared/modeParams';
 import { normalizeSafety } from './safety';
 import { executeTool, getBuiltinToolNames, getToolsForAgentInstance, toLlmTools, type AgentTool, type ToolContext, type ToolLlmRequest, type ToolLlmResult, type TodoListWriteArgs } from './tools';
@@ -131,13 +131,14 @@ const BUDGET_LAST_CALL =
  * （「我在上一轮已进行了时间工具的调用，这次又执行了一次」）而不是去补做，
  * 这一轮就白烧了。信封里把三件事说死：这不是用户消息 / 只补这一条 / 不许复述。
  */
-function selfCheckEnvelope(gap: string): string {
+/** 反思输出是一句「复查提问」，回注时以系统身份呈现 —— 不是新需求，也不是待办清单 */
+function selfCheckEnvelope(question: string): string {
 	return (
 		'<self_check>\n' +
-		'这不是用户发来的新消息，而是系统对你刚才那次交付做的自动复查（用户看不到这一段，也不要把它当成新的需求）。\n' +
-		'复查认为还差这一条：\n' +
-		`<gap>${gap}</gap>\n` +
-		'现在补做这一条。只做这一条，做完就直接交付。\n' +
+		'这不是用户发来的新消息，而是系统在交付前提出的一次复查提问（用户看不到，也不要当成新需求）。\n' +
+		'复查提问：\n' +
+		`<question>${question}</question>\n` +
+		'请重新核对用户的要求是否真的做到：确实没做到就只补这一条，已经做到就直接交付。\n' +
 		'不要复述你已经做过什么，不要写「上一轮已经…」「这次又…」这类对自己的说明 —— 用户只看最终结果与证据。\n' +
 		'</self_check>'
 	);
@@ -844,13 +845,7 @@ export class AgentRunner {
 			const promptCtx = this.buildPromptContext(instance, tools);
 			const { content: stateContent, snapshot } = renderStatePrompt(promptCtx);
 			const llmMessages = toLlmMessages(instance.messages, { conversationId: this.conversationId, supportsImage: this.model?.supportsImage, supportsVideo: this.model?.supportsVideo, supportsAudio: this.model?.supportsAudio });
-			// ⭐ 强度指令（模式级 effort.md）同样走尾部，且排在动态状态之前：
-			//    这样「按 run 稳定的那一段」尽量靠前、每轮变化的只有最后一条。
-			//    它不进 system prompt —— 改强度不碰前缀 ⇒ 会话中途换档不会炸掉整段历史的缓存。
-			const effortContent = renderEffortPrompt(promptCtx);
-			if (effortContent) {
-				llmMessages.push({ role: 'system', content: effortContent });
-			}
+			// 工作模式由模板自己决定落点（prompt.md 或 prompt.state.md），基座不再单独追加强度消息。
 			if (stateContent.trim()) {
 				llmMessages.push({ role: 'system', content: stateContent });
 			}
@@ -1724,13 +1719,25 @@ export class AgentRunner {
 		return null;
 	}
 
-	/** 反思轮：根据该实例的初始 system 提示词 + 本次总结，生成反思提示词，返回文本与用量 */
+	/**
+	 * 反思轮：只看「用户最后一次提问 + 助手最后一次回复」，由独立复查员以系统身份提一句
+	 * 复查提问（或「无需提问」）。
+	 *
+	 * ⚠️ 2026-11-11 修两处（真实 requestLog 复现）：
+	 *  ① `reflection.md` 是模板，此前把**原文**直接塞进 system，`{{#if ...}}` 未渲染就进了 LLM；
+	 *  ② user 里塞了整个 Agent 初始 system（含 MCP 工具描述，几百~上千字）。复查员不需要知道
+	 *     那个 Agent 的身份设定 / 工具清单 / 工作目录，只要判断这一问一答里任务是否真完成了。
+	 */
 	private async reflect(instance: AgentInstance, summary: string, reflectionEntryId: string): Promise<{ text: string; usageEntry?: UsageEntry }> {
 		const def = this.getAgentDefinitionByInstance(instance);
-		const prompt = resolveReflectionPrompt(this.mode, def)?.text;
-		if (!prompt) return { text: '' };
+		const template = resolveReflectionPrompt(this.mode, def)?.text ?? '';
+		if (!template.trim()) return { text: '' };
+		const prompt = renderReflectionPrompt(this.buildPromptContext(instance, []), template);
+		if (!prompt.trim()) return { text: '' };
 
-		const initialSystem = instance.messages.find((m) => m.role === 'system' && !m.uiOnly)?.content ?? '';
+		const lastUser = [...instance.messages].reverse().find((m) => m.role === 'user')?.content?.trim() ?? '';
+		// 最后一次回复：优先取消息里最后一条有正文的 assistant，收尾文本还没落盘时用 summary 兜底
+		const lastReply = [...instance.messages].reverse().find((m) => m.role === 'assistant' && (m.content ?? '').trim())?.content?.trim() || summary.trim();
 		const result = await callLlmWithRetry(
 			{
 				config: this.model,
@@ -1738,7 +1745,7 @@ export class AgentRunner {
 					{ role: 'system', content: prompt },
 					{
 						role: 'user',
-						content: `# 初始提示词\n${initialSystem}\n\n# 本次总结\n${summary}`,
+						content: `<last_user>\n${lastUser}\n</last_user>\n\n<last_reply>\n${lastReply}\n</last_reply>`,
 					},
 				],
 				tools: [],

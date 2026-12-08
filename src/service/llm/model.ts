@@ -979,7 +979,7 @@ export async function callLlm(req: LlmRequest, meta: LlmCallMeta): Promise<LlmCa
 
 	// ⭐ 拆成「前缀层」与「尾部层」分别记录：
 	//   提示词缓存是 tools → system → messages 的前缀结构，**只有第一条** system 属于前缀的第二层。
-	//   effort.md / prompt.state.md 渲染出来的也是 system 消息，但它们拼在 **messages 尾部** ——
+	//   prompt.state.md 等渲染出来的也是 system 消息，但它们拼在 **messages 尾部** ——
 	//   它们变化只影响尾部自己，不会打掉前缀。把两者混在一个 hash 里（旧行为）会误报「前缀变了」。
 	const systemMsgs = messages.filter((m) => m.role === 'system');
 	const leadSystemText = systemMsgs[0]?.content ?? '';

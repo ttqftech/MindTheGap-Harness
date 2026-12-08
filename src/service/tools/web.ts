@@ -109,9 +109,8 @@ registerTool({
 	name: 'web_search',
 	access: 'read',
 	description:
-		'多引擎网络搜索，返回最相关页面的**正文**。' +
-		'该工具将并发调用多个搜索引擎，合并去重后进行 AI 打分，并返回**经过相关性筛选、的正文材料**，不是链接列表。' +
-		'需要外部世界事实时优先用它；只有一个明确 URL 时建议用 web_fetch 而非本工具。',
+		'多引擎搜索：并发检索、合并去重、AI 打分后返回最相关页面的正文，不是链接列表。' +
+		'需要外部世界事实优先用它；只有一个明确 URL 时用 web_fetch。',
 	parameters: {
 		type: 'object',
 		properties: {
