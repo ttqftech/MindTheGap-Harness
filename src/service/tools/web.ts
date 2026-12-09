@@ -38,7 +38,7 @@ registerTool({
 			format: {
 				type: 'string',
 				enum: ['auto', 'markdown', 'text', 'html', 'raw'],
-				description: '返回格式。auto（默认）= 若为 HTML 则转 Markdown，否则原样返回；raw = 不转换',
+				description: '返回格式。推荐 auto',
 			},
 			render: {
 				type: 'string',

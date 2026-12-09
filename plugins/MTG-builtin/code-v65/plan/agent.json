@@ -1,0 +1,13 @@
+{
+	"id": "plan",
+	"name": "规划",
+	"description": "把改造目标拆成别人能照着执行的计划；只写文档，不改源码",
+	"promptFile": "prompt.md",
+	"reflectionCount": 0,
+	"delegatable": ["websearch"],
+	"ability": {
+		"tools": {
+			"allow": ["file_read", "file_list", "file_search", "file_write", "todo_list_read", "todo_list_write", "ask_user", "delegate", "web_fetch", "web_search"]
+		}
+	}
+}

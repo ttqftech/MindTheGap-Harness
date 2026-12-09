@@ -381,8 +381,8 @@ export function runOfTurn(node: RenderAgentNode, turn: number | undefined): RunU
 
 // #region 编排类工具
 
-/** 会创建 / 唤醒子实例的工具：它们的工具调用是子节点的挂载点 */
-const ORCHESTRATING_TOOLS = ['delegate', 'resume_pending_child', 'resume_completed_child'];
+/** 会创建 / 唤醒子实例的工具：它们的工具调用是子节点的挂载点（两个旧 resume 名保留，历史会话里落盘的工具调用还要认） */
+const ORCHESTRATING_TOOLS = ['delegate', 'resume_child', 'resume_pending_child', 'resume_completed_child'];
 
 /** 从工具结果的结构化字段里取出它关联的子实例 id */
 function childIdsOf(info: ToolResultInfo | undefined): string[] {

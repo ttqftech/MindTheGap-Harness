@@ -1,0 +1,23 @@
+{
+	"id": "code-v65",
+	"name": "编码 v65（场景化分工）",
+	"description": "按用户历史 code 模式重建的场景化子 Agent：意图总监 → 规划 / 工程 / 验证 / 互联网求证。每个角色都是真实目录、有专用工作流与能力白名单；待办清单打开，验证可起后台任务做真实性校验。",
+	"rootAgent": "intent",
+	"maxDepth": 2,
+	"todoList": {
+		"enabled": true,
+		"writable": true
+	},
+	"mcpDisabled": false,
+	"limits": {
+		"totalRounds": 60,
+		"agentInstanceRounds": 20,
+		"warnAtRemaining": 6
+	},
+	"params": {},
+	"form": [],
+	"ui": {
+		"icon": "🧭",
+		"accent": "blue"
+	}
+}

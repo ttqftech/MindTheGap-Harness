@@ -1,0 +1,14 @@
+{
+	"id": "engineer",
+	"name": "工程实现",
+	"description": "按父 Agent 的范围实现改动并真跑验证，具备完整写盘与后台任务能力",
+	"promptFile": "prompt.md",
+	"statePromptFile": "prompt.state.md",
+	"reflectionCount": 0,
+	"delegatable": ["verify", "websearch"],
+	"ability": {
+		"tools": {
+			"allow": ["file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename", "shell", "todo_list_read", "todo_list_write", "background_start", "background_output", "background_wait", "background_stop", "ask_user", "delegate", "ask_child", "web_fetch", "web_search"]
+		}
+	}
+}

@@ -1,0 +1,13 @@
+{
+	"id": "websearch",
+	"name": "互联网求证",
+	"description": "查外部世界的事实（文档、版本行为、API 定义、issue），只读",
+	"promptFile": "prompt.md",
+	"reflectionCount": 0,
+	"delegatable": [],
+	"ability": {
+		"tools": {
+			"allow": ["web_search", "web_fetch", "file_read", "file_list"]
+		}
+	}
+}

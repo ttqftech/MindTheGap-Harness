@@ -15,7 +15,7 @@ registerTool({
 	access: 'exec',	// 起进程 = 能干活，与 shell 同级过安全闸门
 	description:
 		'在后台启动一条常驻 shell 命令（dev server / watch / 长跑服务）。进程启动成功会返回任务 id，不等它结束。' +
-		'适用于 dev server，或者较慢的下载 / 编译场景，启动后先去做别的事，等待结果返回或定时轮询',
+		'适用于 dev server，或者较慢的下载 / 编译场景，启动后先去做别的事，等待结果返回或定时轮询。',
 	parameters: {
 		type: 'object',
 		properties: {
@@ -39,7 +39,7 @@ registerTool({
 			return {
 				success: true,
 				content:
-					`后台任务 ${res.task.id} 启动后 ${ms}ms 已结束（状态=${res.task.status}，exit ${res.task.exitCode ?? 0}）。以下为输出：` +
+					`后台任务 ${res.task.id} 已结束（${ms}ms，状态=${res.task.status}，exit ${res.task.exitCode ?? 0}）。以下为输出：` +
 					res.endedEarly.output || '(无输出)',
 				structured: { taskId: res.task.id, status: res.task.status, exitCode: res.task.exitCode ?? 0, endedEarly: true },
 			};
@@ -60,8 +60,8 @@ registerTool({
 	parameters: {
 		type: 'object',
 		properties: {
-			taskId: { type: 'string', description: 'background_start 返回的任务 id' },
-			full: { type: 'boolean', description: '默认只返回**从上次读取到现在的增量**，true=输出全文' },
+			taskId: { type: 'string', description: '任务 id' },
+			full: { type: 'boolean', description: 'true = 返回全文。默认只返回上次读取到现在的增量' },
 		},
 		required: ['taskId'],
 	},
@@ -82,14 +82,13 @@ registerTool({
 	name: 'background_wait',
 	access: 'read',
 	description:
-		'等待后台任务结束，然后把它这期间的终端输出拿回来 —— 等于把它 fg。' +
-		'超时还没结束不算失败：会返回「仍在运行」和这期间的新输出，可以再等一次或先做别的。',
+		'等待指定后台任务结束，读取终端输出（等于把它 fg）。',
 	parameters: {
 		type: 'object',
 		properties: {
-			taskId: { type: 'string', description: 'background_start 返回的任务 id' },
-			timeout: { type: 'integer', description: '最多等多少秒，默认 180，最长 600' },
-			full: { type: 'boolean', description: 'true = 返回全文，默认只返回上次读取到现在的增量' },
+			taskId: { type: 'string', description: '任务 id' },
+			timeout: { type: 'integer', description: '最多等多少秒。若未结束会返回「仍在运行」和这期间的新输出。默认 180，最长 600' },
+			full: { type: 'boolean', description: 'true = 返回全文。默认只返回上次读取到现在的增量' },
 		},
 		required: ['taskId'],
 	},
@@ -112,7 +111,7 @@ registerTool({
 					? `[${taskId}] 等待被中断（任务仍在运行，已运行 ${elapsed}），以下是这期间的新输出：`
 					: `[${taskId}] 等待 ${secs} 秒仍未结束（已运行 ${elapsed}），以下是这期间的新输出：`,
 			);
-			parts.push(res.content || '(这期间没有新输出)');
+			parts.push(res.content || '(没有新输出)');
 			if (!res.aborted) parts.push('可以再调 background_wait 继续等，或先做别的事。');
 		} else {
 			parts.push(`[${taskId}] 已结束：状态=${res.status}，共运行 ${elapsed}`);
@@ -134,7 +133,7 @@ registerTool({
 	parameters: {
 		type: 'object',
 		properties: {
-			taskId: { type: 'string', description: 'background_start 返回的任务 id' },
+			taskId: { type: 'string', description: '任务 id' },
 		},
 		required: ['taskId'],
 	},
@@ -144,7 +143,7 @@ registerTool({
 		if (!res.ok) return { success: false, content: res.error, error: res.error };
 		return {
 			success: true,
-			content: `后台任务 ${taskId} 已停止（状态=${res.task.status}）`,
+			content: `任务 ${taskId} 已停止（状态=${res.task.status}）`,
 			structured: { taskId, status: res.task.status },
 		};
 	},

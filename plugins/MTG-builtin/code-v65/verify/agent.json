@@ -1,0 +1,14 @@
+{
+	"id": "verify",
+	"name": "验证",
+	"description": "用命令与产物证据判断任务是否真的完成；可起后台任务跑服务做真实性校验",
+	"promptFile": "prompt.md",
+	"statePromptFile": "prompt.state.md",
+	"reflectionCount": 0,
+	"delegatable": [],
+	"ability": {
+		"tools": {
+			"allow": ["file_read", "file_list", "file_search", "file_write", "shell", "todo_list_read", "background_start", "background_output", "background_wait", "background_stop", "web_fetch"]
+		}
+	}
+}

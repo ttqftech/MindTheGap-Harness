@@ -641,6 +641,15 @@ function removeSilentTail(root: AgentInstance): void {
 
 // #region 发言入口（http-server 的 /api/agent/run 组内分流）
 
+/** 以主会话的名义开一轮轮转（handleGroupRun 与组外直接组队共用） */
+function startCoordinator(group: DiscussionGroup, maxRoundsOverride?: unknown): void {
+	const mainId = group.mainConversationId;
+	const coordinator = new GroupCoordinator(group.id, mainId, groupMaxRoundsFor(mainId, maxRoundsOverride));
+	coordinators.set(mainId, coordinator);
+	registerGroupRun(mainId, coordinator);
+	void coordinator.drive();
+}
+
 /**
  * 组内会话收到用户发言：
  * - 主 run 在飞 → 插话（D6）：只按 §0.3 补写一条带 `<interjection>` 标签的 user 消息，不触发新 run、不顶掉旧 run；
@@ -661,10 +670,7 @@ export function handleGroupRun(request: AgentRunRequest): { ok: boolean; convers
 	}
 
 	fanoutUserMessage(group, text, request.attachments, request.conversationId);
-	const coordinator = new GroupCoordinator(group.id, mainId, groupMaxRoundsFor(mainId, request.params?.groupMaxRounds));
-	coordinators.set(mainId, coordinator);
-	registerGroupRun(mainId, coordinator);
-	void coordinator.drive();
+	startCoordinator(group, request.params?.groupMaxRounds);
 	return { ok: true, conversationId: mainId };
 }
 
@@ -697,14 +703,79 @@ export function groupMirrorTarget(conversationId: string): { mainConversationId:
 
 export const groupRunHooks: GroupRunHooks = {
 	async join(conversationId: string, targetConversationId: string): Promise<ToolResult> {
-		const group = groupOfConversation(conversationId);
-		if (!group) return { success: false, content: '你当前不在任何讨论组中，无法拉人入组。' };
 		const target = conversations[targetConversationId];
 		if (!target) return { success: false, content: `目标会话不存在: ${targetConversationId}` };
-		const result = joinToGroup(group.id, [targetConversationId]);
-		if (!result.ok) return { success: false, content: result.error ?? '入组失败' };
-		const added = result.added?.[0];
-		return { success: true, content: `已将「${target.title}」（${added?.displayName}，组内 ID ${added?.memberId}）拉入讨论组。主会话将重启轮转让新成员发言。`, structured: { groupId: group.id, added } };
+		if (targetConversationId === conversationId) return { success: false, content: '不能把自己与自己组队。' };
+
+		const held = groupOfConversation(conversationId);
+		if (held) {
+			const result = joinToGroup(held.id, [targetConversationId]);
+			if (!result.ok) return { success: false, content: result.error ?? '入组失败' };
+			const added = result.added?.[0];
+			return { success: true, content: `已将「${target.title}」（${added?.displayName}，组内 ID ${added?.memberId}）拉入讨论组。`, structured: { groupId: held.id, added } };
+		}
+
+		// 组外直接组队（D14）：主会话照旧新建（给用户看的全局视图），本会话作为成员入组、
+		// 这一轮 run 在建组时被打断，讨论由主会话的轮转接手。
+		const created = createGroup({ conversationIds: [conversationId, targetConversationId] });
+		if (!created.ok || !created.group) return { success: false, content: created.error ?? '建组失败' };
+		const added = created.group.members.find((member) => member.conversationId === targetConversationId);
+		const content =
+			`已建讨论组并把本会话与「${target.title}」（${added?.displayName}，组内 ID ${added?.memberId}）加入。` +
+			'接下来由成员轮流发言：你要问的事直接写进本轮发言正文，会转发给全体成员（用户在主会话查看整场讨论）。';
+		/**
+		 * 补写「拉人那一下」的工具结果（D15）。
+		 *
+		 * 组外组队会在 `discussion_join` 执行途中打断发起会话这一轮 run：assistant 那条 toolCalls 已经在 messages 里，
+		 * 结果却要等被打断的那一轮收尾才写回。落盘时序错开 / 进程重启就会留下「tool_call 没有 result」，
+		 * 下一次请求会被协议层直接拦（OpenAI / Anthropic 都要求 tool_use 后紧跟 tool_result）。
+		 * 所以入组时对成员自己的消息扫一遍，缺结果的就补一条 —— 形状与 `runner.writeToolResult` 一致
+		 * （`role: 'tool'` + `toolCallId`），那一轮若之后还是写了结果，会按 callId 覆盖同一条，不会重复。
+		 */
+		function backfillJoinToolResult(conversationId: string, content: string): void {
+			const ensured = ensureConversationRoot(conversationId);
+			if ('error' in ensured) return;
+			const messages = ensured.root.messages;
+			const answered = new Set(messages.filter((m) => m.role === 'tool' && m.toolCallId).map((m) => m.toolCallId));
+			let callId: string | undefined;
+			let callIndex = -1;
+			for (let i = messages.length - 1; i >= 0 && !callId; i--) {
+				const missing = messages[i].toolCalls?.find((tc) => tc.function.name === 'discussion_join' && !answered.has(tc.id));
+				if (missing) {
+					callId = missing.id;
+					callIndex = i;
+				}
+			}
+			if (!callId || callIndex < 0) return;
+			const entry: AgentInstanceMessage = { ...message({ role: 'tool', content, toolCallId: callId }), kind: 'tool_result', data: { success: true } };
+			messages.splice(callIndex + 1, 0, entry);
+			ensured.root.lastUpdatedAt = Date.now();
+			ensured.ctx.updatedAt = Date.now();
+			// 插在中间不是增量能表达的：让前端重拉一次 ctx（在飞 overlay 按 id 合并，不受影响）
+			broadcastToConversation(conversationId, { type: 'messages_reordered', timestamp: Date.now(), agentInstanceId: ensured.root.agentInstanceId, movedIds: [entry.id] });
+		}
+		// 这一轮正在被打断：先把本次调用的结果自己补上，别留一条没有 result 的 tool_call（D15）
+		backfillJoinToolResult(conversationId, content);
+		/**
+		 * 组外直接组队（D14）：`discussion_join` 在组外被调用时由 groupRunHooks.join 调过来。
+		 *
+		 * 语义不变 —— 主会话仍是给用户看的全局视图（createGroup 新建），发起会话只是又一个成员；
+		 * 它自己这一轮 run 已在 createGroup 的 interruptOutsideRun 里被打断，这里直接开轮转接手。
+		 */
+		function kickOffFromOrigin(group: DiscussionGroup, originConversationId: string): void {
+			// 推迟一拍再开轮转：被打断的那一轮还在收尾，同一 tick 起新 Runner 会跟它抢同一个会话（它自己就是第一个发言的成员）
+			setTimeout(() => {
+				if (!discussionGroups[group.id]) return;	// 期间组被删了
+				startCoordinator(group);
+				logMsg(`[Group] 组外组队 ${group.id}：${originConversationId} 本轮已打断，开始轮转`);
+			}, 0);
+		}
+		kickOffFromOrigin(created.group, conversationId);
+		return {
+			success: true,
+			content,
+			structured: { groupId: created.group.id, mainConversationId: created.group.mainConversationId, added },
+		};
 	},
 	async leave(conversationId: string): Promise<ToolResult> {
 		const result = leaveGroup(conversationId);

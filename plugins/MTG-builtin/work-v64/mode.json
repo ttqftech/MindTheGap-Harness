@@ -5,8 +5,8 @@
 	"rootAgent": "general",
 	"maxDepth": "[maxDepth]",
 	"todoList": {
-		"enabled": false,
-		"writable": false
+		"enabled": true,
+		"writable": true
 	},
 	"mcpDisabled": false,
 	"limits": {
@@ -34,7 +34,9 @@
 			"web_search",
 			"list_conversations",
 			"discussion_join",
-			"discussion_leave"
+			"discussion_leave",
+			"todo_list_read",
+			"todo_list_write"
 		],
 		"workMode": "直接答、直接办。能一句话说完就别展开；需要文件时只读必要的那几个，做完把结论写在回复里。不规划、不委托、不复盘。\n\n<output_rules>\n回复只写结果与必要的产物位置；不写计划、不复述题目、不写客套与总结，不列标题与编号，不写「首先 / 其次 / 另外 / 总的来说 / 我补充」这类展开词。正文控制在 3 行以内。产物已写入文件时只回文件名与一句结论，不要把源码、命令输出或长段说明贴进回复。\n</output_rules>",
 		"groupMaxRounds": 8,
@@ -44,7 +46,9 @@
 		"warnAtRemaining": 4,
 		"rMain": 0,
 		"softRounds": 0,
-		"roleAgents": [],
+		"roleAgents": [
+			"general"
+		],
 		"isLow": true,
 		"isMedium": false,
 		"isHigh": false,
@@ -77,7 +81,9 @@
 							"web_search",
 							"list_conversations",
 							"discussion_join",
-							"discussion_leave"
+							"discussion_leave",
+							"todo_list_read",
+							"todo_list_write"
 						],
 						"workMode": "直接答、直接办。能一句话说完就别展开；需要文件时只读必要的那几个，做完把结论写在回复里。不规划、不委托、不复盘。\n\n<output_rules>\n回复只写结果与必要的产物位置；不写计划、不复述题目、不写客套与总结，不列标题与编号，不写「首先 / 其次 / 另外 / 总的来说 / 我补充」这类展开词。正文控制在 3 行以内。产物已写入文件时只回文件名与一句结论，不要把源码、命令输出或长段说明贴进回复。\n</output_rules>",
 						"maxDepth": 0,
@@ -117,7 +123,9 @@
 							"background_start",
 							"background_output",
 							"background_wait",
-							"background_stop"
+							"background_stop",
+							"todo_list_read",
+							"todo_list_write"
 						],
 						"workMode": "先按任务实际复杂度决定展开程度：能一步做完就一步做完，不写计划、不委托、不额外验证。\n\n先看清对象再动手，改完用一条命令验证，然后直接给结论。别把「已经交给别人」当成结果；不确定的地方先查再答。\n\n<output_rules>\n回复只写结果与必要的产物位置；不写计划、不复述题目、不写客套与总结，不列标题与编号，不写「首先 / 其次 / 另外 / 总的来说 / 我补充」这类展开词。正文控制在 3 行以内。产物已写入文件时只回文件名与一句结论，不要把源码、命令输出或长段说明贴进回复。\n</output_rules>",
 						"maxDepth": 1,
@@ -160,8 +168,9 @@
 							"background_stop",
 							"delegate",
 							"ask_child",
-							"resume_pending_child",
-							"resume_completed_child"
+							"resume_child",
+							"todo_list_read",
+							"todo_list_write"
 						],
 						"workMode": "先判断复杂度：单文件或一步能完的改动直接做，不写计划、不委托、不额外验证。确实跨多文件、需要迭代时才按四步做：① 摸清影响面（涉及哪些文件、谁在调用）；② 分批改，每批改完立刻跑一次检查；③ 收尾逐条对回用户原话，每条要求都要有证据；④ 再给结论。只有确实需要独立视角时才委托，别为仪式派活。用户追加需求时先读当前文件再改，改完用一条命令确认脚本能解析、原有行为没坏。\n\n<output_rules>\n回复只写结果与必要的产物位置；不写计划、不复述题目、不写客套与总结，不列标题与编号，不写「首先 / 其次 / 另外 / 总的来说 / 我补充」这类展开词。正文控制在 3 行以内。产物已写入文件时只回文件名与一句结论，不要把源码、命令输出或长段说明贴进回复。\n</output_rules>",
 						"maxDepth": 3,
@@ -171,10 +180,7 @@
 						"rMain": 1,
 						"softRounds": 26,
 						"roleAgents": [
-							"general",
-							"dev",
-							"check",
-							"explore"
+							"general"
 						],
 						"isLow": false,
 						"isMedium": false,
@@ -209,8 +215,9 @@
 							"background_stop",
 							"delegate",
 							"ask_child",
-							"resume_pending_child",
-							"resume_completed_child"
+							"resume_child",
+							"todo_list_read",
+							"todo_list_write"
 						],
 						"workMode": "先判断复杂度：单文件或一步能完的改动直接做，不写计划、不委托、不额外验证。确实跨模块、要分阶段时才：探查 → 方案 → 执行 → 验证，每阶段确认产出再进下一阶段；关键改动交独立复核。交付时列清改了哪些文件、怎么验的、哪些没做到，不把没做的写成做了。用户追加需求时先读当前文件再改，改完用一条命令确认脚本能解析、原有行为没坏。\n\n<output_rules>\n回复只写结果与必要的产物位置；不写计划、不复述题目、不写客套与总结，不列标题与编号，不写「首先 / 其次 / 另外 / 总的来说 / 我补充」这类展开词。正文控制在 3 行以内。产物已写入文件时只回文件名与一句结论，不要把源码、命令输出或长段说明贴进回复。\n</output_rules>",
 						"maxDepth": 4,
@@ -220,10 +227,7 @@
 						"rMain": 2,
 						"softRounds": 45,
 						"roleAgents": [
-							"general",
-							"dev",
-							"check",
-							"explore"
+							"general"
 						],
 						"isLow": false,
 						"isMedium": false,

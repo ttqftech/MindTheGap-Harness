@@ -653,11 +653,11 @@ export class AgentRunner {
 					this.emitStream({ type: 'tool_end', agentInstanceId: instance.agentInstanceId, messageId: skippedEntry.id, callId, toolName: 'ask_user', result });
 				} else if (this.pendingWait.get(callId) === 'child') {
 					// 等子 Agent 的调用被新发言作废：回填一条「不再等待」的终态结果，
-					// 否则占位结果永远停在 pending，界面上的工具行会一直转圈。子会话本身不受影响（仍可 resume_completed_child 唤醒）。
+					// 否则占位结果永远停在 pending，界面上的工具行会一直转圈。子会话本身不受影响（仍可 resume_child 唤醒）。
 					const link = (this.ctx.childLinks ?? []).find((l) => l.callId === callId);
 					const result: ToolResult = {
 						success: false,
-						content: '用户已开始新一轮对话，本次委托不再等待。子会话仍保留，可用 resume_completed_child 重新唤醒。',
+						content: '用户已开始新一轮对话，本次委托不再等待。子会话仍保留，可用 resume_child 重新唤醒。',
 						structured: { childConversationId: link?.childConversationId, status: 'done' },
 					};
 					const entry = this.writeToolResult(instance, callId, result);
@@ -1052,8 +1052,7 @@ export class AgentRunner {
 					content: summary,
 					control: { kind: 'end_turn', summary } satisfies ToolControl,
 				}),
-				resumePendingChild: async (targetId) => this.primitiveResumePending(instance, call.id, targetId, call.name),
-				resumeCompletedChild: async (targetId, followUp) => this.primitiveResumeCompleted(instance, call.id, targetId, followUp, call.name),
+				resumeChild: async (targetId, followUp) => this.primitiveResumeChild(instance, call.id, targetId, followUp, call.name),
 				askChild: async (targetId, question) => this.primitiveAskChild(instance, targetId, question),
 				askUser: async (args) => ({
 					success: true,
@@ -1063,8 +1062,8 @@ export class AgentRunner {
 				readTodoList: () => this.ctx.todoList || '',
 				writeTodoList: (op) => this.applyTodoListOp(op),
 				runLlm: (req) => this.toolSubLlm(instance, req),
-				discussionJoin: async (targetId) => this.options.groupRuns
-					? this.options.groupRuns.join(this.conversationId, targetId)
+				discussionJoin: async (targetConversationId) => this.options.groupRuns
+					? this.options.groupRuns.join(this.conversationId, targetConversationId)
 					: { success: false, content: '讨论组钩子未注入' },
 				discussionLeave: async () => this.options.groupRuns
 					? this.options.groupRuns.leave(this.conversationId)
@@ -1281,7 +1280,7 @@ export class AgentRunner {
 
 		return {
 			success: true,
-			content: `已委托子 Agent [${agentId}] ${def.name}（conversationId=${spawned.childConversationId}，**未完成**，完成后会把总结回填到这里）`,
+			content: `已委托子 Agent [${agentId}] ${def.name}（conversationId=${spawned.childConversationId}，**未完成**，完成后会把总结回填到这里）`,	// TODO 如果服务被意外杀掉，content 会一直冻结在这个状态，没有回写
 			structured: { childConversationId: spawned.childConversationId, childAgentInstanceIds: [spawned.childAgentInstanceId], status: 'pending' },
 			control: { kind: 'await_child' } satisfies ToolControl,
 		};
@@ -1308,26 +1307,23 @@ export class AgentRunner {
 		return childCtx.agentInstances[link.childAgentInstanceId] ?? childCtx.agentInstances[childCtx.rootAgentInstanceId];
 	}
 
-	private primitiveResumePending(parent: AgentInstance, callId: string, requestedId: string, toolName: string): ToolResult {
+	/**
+	 * resume_child：让一个子 Agent 接着干（已结束的追加补充任务重新唤醒，被中断 / 挂起的继续原任务）。
+	 * ⚠️ 不查 ctx 里的状态快照：能不能恢复由 hooks.resume 按「子会话有没有活着的 run」判定（注册表才是真相），
+	 * 所以服务重启后残留成 running / pending 的子会话也能被恢复，而不是永远卡住。
+	 */
+	private primitiveResumeChild(parent: AgentInstance, callId: string, targetId: string, followUp: string | undefined, toolName: string): ToolResult {
 		const hooks = this.options.childRuns;
 		if (!hooks) return { success: false, content: '子会话编排钩子未注入，无法恢复子 Agent' };
-
-		const requestedLink = requestedId ? this.findChildLink(requestedId) : undefined;
-		const requestedChild = requestedLink ? this.childInstanceOf(requestedLink) : undefined;
-		// 指定的子会话不可恢复时，退回「挑一个 pending / interrupted 的直接子会话」（与旧版 deepestUnfinished 同语义，子会话只有一层）
-		const link = requestedChild && (requestedChild.status === 'pending' || requestedChild.status === 'interrupted')
-			? requestedLink
-			: (this.ctx.childLinks ?? []).findLast((candidate) => {
-				const child = this.childInstanceOf(candidate);
-				return !!child && (child.status === 'pending' || child.status === 'interrupted');
-			});
-		if (!link) return { success: false, content: '没有找到可恢复的子 Agent（没有 pending / interrupted 的子会话）' };
+		const link = this.findChildLink(targetId);
+		if (!link) return { success: false, content: `找不到子 Agent ${targetId}（没有对应的委托记录）` };
 		const target = this.childInstanceOf(link);
 		if (!target) return { success: false, content: `子会话 ${link.childConversationId} 不存在或还没有根实例` };
 
 		const resumed = hooks.resume({
 			childConversationId: link.childConversationId,
-			userMessage: '[来自父 Agent] 你此前的执行被中断 / 挂起。请基于已有工作记录继续，完成此前的任务；完成后把总结直接写在回复正文里，不再调用任何工具。',
+			userMessage: followUp ? `[来自父 Agent 的任务]\n${followUp}` : '[来自父 Agent] 请基于已有工作记录继续，完成此前的任务。',
+			wakeUp: true,
 			depthOffset: parent.depth + 1,
 			modeId: this.mode.id,
 			vars: snapshot(this.vars),
@@ -1336,48 +1332,7 @@ export class AgentRunner {
 		});
 		if (!resumed.ok) return { success: false, content: resumed.error ?? '恢复子会话失败' };
 
-		this.recordChildLink({ ...link, callId, toolName, createdAt: now() });
-		parent.pendingCallIds = Array.from(new Set([...(parent.pendingCallIds ?? []), callId]));
-		parent.status = 'pending';
-		parent.lastUpdatedAt = now();
-		this.persist();
-
-		return {
-			success: true,
-			content: `已恢复子 Agent [${link.agentId}] ${link.agentName}（conversationId=${link.childConversationId}，**未完成**，完成后会把总结回填到这里）`,
-			structured: { childConversationId: link.childConversationId, childAgentInstanceIds: [link.childAgentInstanceId], status: 'pending' },
-			control: { kind: 'await_child' } satisfies ToolControl,
-		};
-	}
-
-	private primitiveResumeCompleted(
-		parent: AgentInstance,
-		callId: string,
-		targetId: string,
-		followUp: string,
-		toolName: string,
-	): ToolResult {
-		const hooks = this.options.childRuns;
-		if (!hooks) return { success: false, content: '子会话编排钩子未注入，无法唤醒子 Agent' };
-		const link = this.findChildLink(targetId);
-		if (!link) return { success: false, content: `找不到子 Agent ${targetId}（没有对应的委托记录）` };
-		const target = this.childInstanceOf(link);
-		if (!target) return { success: false, content: `子会话 ${link.childConversationId} 不存在或还没有根实例` };
-		if (!isTerminal(target.status)) return { success: false, content: `子 Agent ${targetId} 还没结束，不能「重新唤醒」` };
-
-		const resumed = hooks.resume({
-			childConversationId: link.childConversationId,
-			userMessage: `[来自父 Agent 的任务]\n${followUp}`,
-			wakeUp: true,
-			depthOffset: parent.depth + 1,
-			modeId: this.mode.id,
-			vars: snapshot(this.vars),
-			model: snapshot(this.model),
-			runningDir: this.runningDir,
-		});
-		if (!resumed.ok) return { success: false, content: resumed.error ?? '唤醒子会话失败' };
-
-		this.recordChildLink({ ...link, callId, toolName, task: followUp, createdAt: now() });
+		this.recordChildLink({ ...link, callId, toolName, task: followUp ?? link.task, createdAt: now() });
 		parent.pendingCallIds = Array.from(new Set([...(parent.pendingCallIds ?? []), callId]));
 		parent.status = 'pending';
 		parent.lastUpdatedAt = now();
@@ -1451,7 +1406,7 @@ export class AgentRunner {
 		const summary = outcome.summary || '(无总结)';
 		const finalResult: ToolResult = {
 			success,
-			content: `## [${link.agentId}] ${link.agentName}（${outcome.status}）\n${summary}`,
+			content: `<delegate_meta>agentId=${link.agentId}, agentName=${link.agentName}, conversationId=${childConversationId}, status=${outcome.status}</delegate_meta>\n<result>${summary}</result>`,
 			structured: { childConversationId, childAgentInstanceIds: [link.childAgentInstanceId], status: 'done' },
 			...(success ? {} : { error: summary }),
 		};

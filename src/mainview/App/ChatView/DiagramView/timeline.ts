@@ -175,7 +175,7 @@ const TRACK_BY_KEY = new Map(TRACK_DEFS.map((def) => [def.key, def]));
 const FILE_VIEW_TOOLS = new Set(['file_read', 'file_list', 'file_search']);
 const FILE_EDIT_TOOLS = new Set(['file_write', 'file_append', 'file_edit', 'file_delete', 'file_rename']);
 const WEB_TOOLS = new Set(['web_fetch', 'web_search']);
-const CHILD_TOOLS = new Set(['delegate', 'resume_pending_child', 'resume_completed_child', 'ask_child']);
+const CHILD_TOOLS = new Set(['delegate', 'resume_child', 'resume_pending_child', 'resume_completed_child', 'ask_child']);	// 两个旧 resume 名保留给历史会话
 
 /** 工具名 → 轨道；没归类的工具（含 MCP）按名字 / server 单独成行 */
 function trackOfTool(name: string): TrackDef {

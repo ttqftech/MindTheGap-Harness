@@ -39,7 +39,8 @@ const TEXT_MAX_FILE_BYTES = 8 * 1000 * 1000;	// 文本单次读取的总字节�
 const TEXT_DEFAULT_LIMIT = 200;	// 文本单次读取的默认行数上限
 const TEXT_MAX_LIMIT = 2000;	// 文本单次读取的最大行数上限
 const TEXT_MAX_LINE_CHARS = 500;	// 单行字符上限：minified js / 一行 2MB 的 json，只限行数是挡不住的
-const TEXT_MAX_RETURN_CHARS = 100 * 1000;	// 单次返回的总字符上限（防止 2000 行 × 500 字符）
+const TEXT_MAX_RETURN_CHARS = 100 * 1000;	// 单次返回的总字符上限
+const TEXT_DEFAULT_RETURN_CHARS = 20 * 1000;	// 未显式指定 limit 时的单次返回字符上限：默认读取只是“随便看看”，降低 token 用量
 const BIN_DEFAULT_LIMIT = 256;
 const BIN_MAX_LIMIT = 4096;
 const BIN_PROBE_BYTES = 64;	// 二进制文件探测时头尾各探多少字节
@@ -369,7 +370,7 @@ registerTool({
 			},
 			limit: {
 				type: 'integer',
-				description: `文本模式：行数；二进制模式：字节数`,
+				description: `文本模式：行数（首次调用推荐不传以自动判断）；二进制模式：字节数`,
 			},
 			mode: {
 				type: 'string',
@@ -411,7 +412,7 @@ registerTool({
 		try {
 			const st = statSync(path);
 			if (st.isDirectory()) {
-				return { success: false, content: `"${path}" 是目录，不是文件，请用 file_list 列出其内容`, error: 'IS_DIRECTORY' };
+				return { success: false, content: `"${path}" 是目录，不是文件`, error: 'IS_DIRECTORY' };
 			}
 			size = st.size;
 		} catch (err) {
@@ -512,6 +513,7 @@ registerTool({
 
 		const offsetLine = Math.max(1, Math.floor(Number(args.offset ?? 1)) || 1);
 		const limit = clampInt(args.limit, TEXT_DEFAULT_LIMIT, 1, TEXT_MAX_LIMIT);
+		const maxReturnChars = args.limit === undefined ? TEXT_DEFAULT_RETURN_CHARS : TEXT_MAX_RETURN_CHARS;
 		if (offsetLine > lines.length) {
 			return {
 				success: false,
@@ -531,7 +533,7 @@ registerTool({
 				? `${textLine.slice(0, TEXT_MAX_LINE_CHARS)} …(+${textLine.length - TEXT_MAX_LINE_CHARS} chars)`
 				: textLine;
 			const rendered = `${String(i + 1).padStart(width)}→${shown}`;
-			if (body.length > 0 && chars + rendered.length > TEXT_MAX_RETURN_CHARS) {
+			if (body.length > 0 && chars + rendered.length > maxReturnChars) {
 				cutByChars = true;
 				break;
 			}
@@ -542,7 +544,7 @@ registerTool({
 
 		const header = `<file path="${path}" mode="${modeLabel}" encoding="${encoding}" detected="${sniff.detected}" lines=${lines.length} size=${size}>`;
 		const footer = endLine < lines.length
-			? `[已读 ${offsetLine}-${endLine} / 共 ${lines.length} 行${cutByChars ? '（已达单次返回上限，提前截断）' : ''}]`
+			? `[已读 ${offsetLine}-${endLine} / 共 ${lines.length} 行${cutByChars ? '（已达单次返回上限，截断）' : ''}]`
 			: `[已读 ${offsetLine}-${endLine} / 共 ${lines.length} 行（已到文件末尾）]`;
 
 		return {
@@ -613,16 +615,16 @@ registerTool({
 	name: 'file_search',
 	access: 'read',
 	description:
-		'按关键词或正则搜索文件内容（不依赖 ripgrep，纯 node:fs 遍历）。' +
+		'按关键词或正则搜索文件内容。' +
 		'自动跳过 node_modules/.git/dist/build 等目录与二进制文件，单文件上限 1MB，最多返回 50 条。',
 	parameters: {
 		type: 'object',
 		properties: {
 			query: { type: 'string', description: '关键词，或 isRegex=true 时的正则表达式' },
-			path: { type: 'string', description: '搜索根目录，默认为运行目录' },
+			path: { type: 'string', description: '搜索目录，默认为运行目录' },
 			isRegex: { type: 'boolean', description: '是否把 query 当作正则' },
-			ext: { type: 'string', description: '只看这些扩展名，逗号分隔，如 ".ts,.tsx"' },
-			caseSensitive: { type: 'boolean', description: '是否区分大小写（默认 false）' },
+			ext: { type: 'string', description: '逗号分隔的白名单，如 ".ts,.tsx"' },
+			caseSensitive: { type: 'boolean', description: '区分大小写（默认 false）' },
 		},
 		required: ['query'],
 	},
@@ -721,7 +723,7 @@ registerTool({
 	name: 'file_write',
 	access: 'write',
 	description:
-		'将文本写入指定文件（覆盖），沿用文件原有编码（UTF-8 / UTF-16 / BOM）。',
+		'将文本写入指定文件（覆盖），自动沿用文件原编码。',
 	parameters: {
 		type: 'object',
 		properties: {
@@ -780,7 +782,7 @@ registerTool({
 	name: 'file_append',
 	access: 'write',
 	description:
-		'把一段文本追加到文件末尾（新调试用例、新条目这类「加在最后」的场景专用）。',
+		'把一段文本追加到文件末尾（新日志这类加在最后的场景用）。',
 		// '跟 file_edit 的区别：不需要先 file_read 数行号，一次调用就完事——省一轮，也省下那份文件内容常驻上下文。' +
 		// '插入中间某一行时不要用这个，用 file_edit。',
 	parameters: {
@@ -891,7 +893,7 @@ registerTool({
 registerTool({
 	name: 'file_delete',
 	access: 'write',
-	description: '删除指定文件。落点由「工具安全性」档位决定：普通 / 智能档移入系统回收站（没有回收站则移到会话 backups/），无防护档才是真删。',
+	description: '删除指定文件。删除前三思，建议改用 file_rename 备份。',
 	parameters: {
 		type: 'object',
 		properties: {
@@ -910,7 +912,7 @@ registerTool({
 	name: 'file_rename',
 	access: 'write',
 	description:
-		'重命名或移动文件（也用于「重命名迁移」备份：把要改的原文件移到 backups/<时间戳>-<原名>，再写新内容，避免直接覆盖造成不可逆丢失）。',
+		'重命名或移动文件。',
 	parameters: {
 		type: 'object',
 		properties: {

@@ -298,8 +298,7 @@ const TOOL_USAGE: Record<string, string> = {
 	background_wait: '等一个后台任务结束并取走它的输出（相当于把它当普通 shell 用）',
 	background_stop: '停止一个后台任务（连子进程一起收掉）',
 	delegate: '把子任务委托给其他 Agent（可一次委托多条，并行执行）',
-	resume_pending_child: '恢复一个被中断 / 挂起的子 Agent',
-	resume_completed_child: '重新唤醒一个已完成的子 Agent，让它接着做',
+	resume_child: '恢复 / 唤醒一个子 Agent，让它接着做（正在运行的不能恢复）',
 	ask_child: '向某个子 Agent 提问（只读它已有的记录，不改变它的状态）',
 	ask_user: '向用户提问并等待回答（会暂停你的进程，用户回答后继续）',
 };

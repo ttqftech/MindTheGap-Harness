@@ -49,8 +49,7 @@ export interface ToolContext {
 	// ---- 编排原语 ----
 	delegate: (agentId: string, task: string, title: string) => Promise<ToolResult>;
 	endTurn: (summary: string) => Promise<ToolResult>;
-	resumePendingChild: (agentInstanceId: string) => Promise<ToolResult>;
-	resumeCompletedChild: (agentInstanceId: string, followUp: string) => Promise<ToolResult>;
+	resumeChild: (agentInstanceId: string, followUp?: string) => Promise<ToolResult>;
 	askChild: (agentInstanceId: string, question: string) => Promise<ToolResult>;
 	askUser: (q: AskUserArgs) => Promise<ToolResult>;
 	discussionJoin: (targetConversationId: string) => Promise<ToolResult>;
@@ -118,7 +117,8 @@ export interface AgentTool<TArgs extends Record<string, unknown> = Record<string
  * 某个实例可见的工具集合。
  * - 不写 allow = 全部内置（减去 deny）；写了 = 只保留 allow 内且不在 deny 内的
  * - 编排类工具（delegate）在达到 maxDepth 时被移除；讨论组内也摘掉 delegate（出组自动恢复）
- * - 讨论组工具（discussion_join / discussion_leave / list_conversations / pass_turn）只在组内可见
+ * - 讨论组工具：discussion_join / list_conversations 组内外都可见（组外调用 = 直接组队，D14）；
+ *   discussion_leave / pass_turn 只在本组成员轮次可见
  * - MCP 工具按 mcpDisabled 过滤（agent 级优先，否则回退 mode 级，默认开放）
  * - **安全档位再裁一层**（会话 `chatConfig.safety`，由 Runner 传进来）：只读两档只留 `read`，strict 连 `exec` 也不给；
  *   MCP 工具能力不可判定（`unknown`），只读两档一律不给
@@ -134,7 +134,7 @@ export function getToolsForAgentInstance(agentInstance: AgentInstance, agentDefi
 	const allow = Array.isArray(rawAllow) ? (rawAllow as string[]) : undefined;
 	const deny = new Set(Array.isArray(rawDeny) ? (rawDeny as string[]) : []);
 	const depthExhausted = agentInstance.depth >= mode.maxDepth;
-	// 讨论组：组内摘掉 delegate（需求 3，出组自动恢复）；discussion_* / list_conversations 只在组内可见
+	// 讨论组：组内摘掉 delegate（需求 3，出组自动恢复）；discussion_join / list_conversations 组内外都可见（组外 = 直接组队，D14）
 	const groupConversation = conversations[agentInstance.conversationId];
 	const inGroup = !!groupConversation?.groupId;
 	const safety = normalizeSafety(safetyInput);
@@ -153,7 +153,6 @@ export function getToolsForAgentInstance(agentInstance: AgentInstance, agentDefi
 		if (deny.has(t.name)) return false;
 		if (depthExhausted && t.name === 'delegate') return false;
 		if (inGroup && t.name === 'delegate') return false;
-		if (!inGroup && (t.name === 'discussion_join' || t.name === 'list_conversations')) return false;
 		if (t.name === 'discussion_leave' && groupConversation?.groupRole !== 'member') return false;
 		if (t.name.startsWith('todo_list_') && !todoList?.enabled) return false;
 		if (t.name === 'todo_list_write' && !todoList?.writable) return false;

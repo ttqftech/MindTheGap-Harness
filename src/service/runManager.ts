@@ -338,8 +338,7 @@ export function notifyParentOfTerminal(childConversationId: string): void {
 	if (!holder || !entry) return;
 
 	const success = childRoot.status === 'succeeded';
-	const content = `## [${link.agentId}] ${link.agentName}（${childRoot.status}）\n${summary}`;
-	entry.content = success ? content : `[失败] ${content}`;
+	entry.content = `<delegate_meta>agentId=${link.agentId}, agentName=${link.agentName}, conversationId=${childConversationId}, status=${childRoot.status}</delegate_meta>\n<result>${summary}</result>`;
 	entry.kind = 'tool_result';
 	entry.data = {
 		success,

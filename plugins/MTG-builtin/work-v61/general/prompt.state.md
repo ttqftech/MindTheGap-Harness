@@ -1,3 +1,10 @@
+{{#if stateChanged.todoList}}
+{{#if hasTodoList}}
+<todo_list>
+{{ todoList }}
+</todo_list>
+{{/if}}
+{{/if}}
 {{!--
 	每轮请求尾部的动态状态：只放「现在跑到哪了」，不重复方法论。
 	「工作模式位置 = 尾部」时，同一段 workMode 也在这里渲染（由 form 的 putTail 开关决定）；

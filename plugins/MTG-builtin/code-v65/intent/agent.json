@@ -1,0 +1,14 @@
+{
+	"id": "intent",
+	"name": "意图与任务总监",
+	"description": "对接用户、判断规模、维护待办清单、分派任务、汇总结论。只读，不写源码",
+	"promptFile": "prompt.md",
+	"statePromptFile": "prompt.state.md",
+	"reflectionCount": 0,
+	"delegatable": ["plan", "engineer", "verify", "websearch"],
+	"ability": {
+		"tools": {
+			"allow": ["file_read", "file_list", "file_search", "todo_list_read", "todo_list_write", "ask_user", "delegate", "ask_child", "resume_child", "discussion_join", "discussion_leave", "list_conversations"]
+		}
+	}
+}

@@ -37,43 +37,24 @@ registerTool({
 });
 
 registerTool({
-	name: 'resume_pending_child',
+	name: 'resume_child',
 	access: 'read',
 	description:
-		'恢复一个被中断 / 挂起的子 Agent，让它接着干。一次调用只恢复一个：' +
-		'从直接子会话里挑「状态为 pending 或 interrupted」的那个。不要对同一个子 Agent 反复调用。',
+		'恢复一个子 Agent，让它接着干：已结束的保留原消息历史，追加你的补充任务重新唤醒；' +
+		'被中断 / 挂起的基于已有工作记录继续。一次调用只恢复一个；正在运行（或在等用户回答）的子 Agent 不能恢复。',
 	parameters: {
 		type: 'object',
 		properties: {
-			agentInstanceId: { type: 'string', description: '目标子实例 ID 或子会话 ID（见「尚未完成的子 Agent」清单）' },
+			agentInstanceId: { type: 'string', description: '目标子会话 ID 或子实例 ID' },
+			followUp: { type: 'string', description: '补充任务：要它接着做什么' },
 		},
 		required: ['agentInstanceId'],
 	},
 	async execute(args, ctx) {
 		const id = String(args.agentInstanceId ?? '').trim();
-		if (!id) return { success: false, content: 'agentInstanceId 不能为空' };
-		return ctx.resumePendingChild(id);
-	},
-});
-
-registerTool({
-	name: 'resume_completed_child',
-	access: 'read',
-	description:
-		'重新唤醒一个已经完成的子 Agent：保留它原来的消息历史，追加一条「被重新唤醒」的提示和你的补充任务。',
-	parameters: {
-		type: 'object',
-		properties: {
-			agentInstanceId: { type: 'string', description: '目标子实例 ID 或子会话 ID' },
-			followUp: { type: 'string', description: '补充任务：要它接着做什么' },
-		},
-		required: ['agentInstanceId', 'followUp'],
-	},
-	async execute(args, ctx) {
-		const id = String(args.agentInstanceId ?? '').trim();
 		const followUp = String(args.followUp ?? '').trim();
-		if (!id || !followUp) return { success: false, content: 'agentInstanceId 与 followUp 都必须填写' };
-		return ctx.resumeCompletedChild(id, followUp);
+		if (!id) return { success: false, content: 'agentInstanceId 不能为空' };
+		return ctx.resumeChild(id, followUp || undefined);
 	},
 });
 

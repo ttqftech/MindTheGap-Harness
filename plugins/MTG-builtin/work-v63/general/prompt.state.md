@@ -1,3 +1,10 @@
+{{#if stateChanged.todoList}}
+{{#if hasTodoList}}
+<todo_list>
+{{ todoList }}
+</todo_list>
+{{/if}}
+{{/if}}
 {{!--
 	每轮请求尾部的动态状态：只放「现在跑到哪了」，不重复方法论。
 

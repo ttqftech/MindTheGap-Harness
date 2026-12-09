@@ -603,7 +603,7 @@ export interface BackgroundTask {
  */
 export interface ChildLink {
 	callId: string;	// 父实例里这次 delegate / resume_* 工具调用的 id
-	toolName: string;	// delegate / resume_pending_child / resume_completed_child
+	toolName: string;	// delegate / resume_child
 	childConversationId: string;	// 子 Agent 所在的会话（它自己的根实例就是被委托的 Agent）
 	childAgentInstanceId: string;	// 子会话根实例 id（resume_* / ask_child 用它指认目标）
 	agentId: string;
