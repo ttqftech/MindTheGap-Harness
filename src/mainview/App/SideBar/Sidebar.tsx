@@ -278,8 +278,13 @@ export default function Sidebar() {
 		});
 	};
 
-	/** 会话右键菜单：重新生成标题和描述（只按第一句话）+ 移出讨论组（组成员）+ 删除 */
+	/**
+	 * 会话右键菜单：重新生成标题和描述 + 组相关的出入组动作 + 删除。
+	 *
+	 * ⚠️ 主会话那一行**不能给普通的「删除会话」**：后端删主会话 = 删整组（成员全部释放），跟界面上写的「删除会话」完全不是一回事。这里按组的两档删除明说清楚。
+	 */
 	const openConversationMenu = (el: HTMLElement, conv: UIConversation) => {
+		const isGroupMain = !!conv.groupId && conv.groupRole === 'main';
 		const menu: MenuItem[] = [
 			{
 				type: 'normal',
@@ -300,7 +305,32 @@ export default function Sidebar() {
 				}]
 				: []),
 			{ type: 'separator' },
-			{ type: 'normal', value: 'delete', label: '删除会话', onClick: () => { void actions.deleteConversation(conv.id); } },
+			...(isGroupMain
+				? [
+					{
+						type: 'normal' as const,
+						value: 'dissolve-group',
+						label: '解散讨论组（删除主会话）',
+						onClick: () => void confirmMsgbox('解散讨论组', '成员将全部移出，主会话与讨论组一起删除。成员会话与各自的历史保留。此操作不可撤销。', '解散', 'primary').then((ok) => {
+							if (!ok) return;
+							void actions.dissolveGroup(conv.groupId as string).then((result) => {
+								if (!result.ok) void alertMsgbox('解散失败', result.error ?? '后端拒绝了这次操作');
+							});
+						}),
+					},
+					{
+						type: 'normal' as const,
+						value: 'delete-group',
+						label: '完全删除讨论组（含成员会话）',
+						onClick: () => void confirmMsgbox('完全删除讨论组', '主会话与全部成员会话都会被删除（各会话的历史与目录一起没）。此操作不可撤销。', '完全删除').then((ok) => {
+							if (!ok) return;
+							void actions.deleteGroup(conv.groupId as string).then((result) => {
+								if (!result.ok) void alertMsgbox('删除失败', result.error ?? '后端拒绝了这次操作');
+							});
+						}),
+					},
+				]
+				: [{ type: 'normal' as const, value: 'delete', label: '删除会话', onClick: () => { void actions.deleteConversation(conv.id); } }]),
 		];
 		const rect = el.getBoundingClientRect();
 		showMenu({
@@ -324,25 +354,45 @@ export default function Sidebar() {
 		});
 	};
 
-	/** 组右键菜单：添加会话（复用建组弹窗）/ 解散（保留主会话与组）/ 删除（连主会话一起删） */
+	/**
+	 * 组右键菜单：三档生死分开列，别混成一个「删除」——
+	 * ① 移出全部成员：只拆人，主会话与组都留着（空组，之后还能再加）；
+	 * ② 解散讨论组：拆人 + 删主会话 + 删组，成员会话与历史保留；
+	 * ③ 完全删除：连成员会话一起删（各自历史与目录一起没），不可撤销。
+	 */
 	const openGroupMenu = (el: HTMLElement, group: DiscussionGroup) => {
+		const count = group.members.length;
+		const runGroupAction = (action: () => Promise<{ ok: boolean; error?: string }>, failTitle: string) => {
+			void action().then((result) => {
+				if (!result.ok) void alertMsgbox(failTitle, result.error ?? '后端拒绝了这次操作');
+			});
+		};
 		const menu: MenuItem[] = [
 			{ type: 'normal', value: 'join', label: '添加会话…', onClick: () => { setGroupPicker({ mode: 'join', groupId: group.id }); } },
 			{ type: 'separator' },
 			{
 				type: 'normal',
+				value: 'clear-members',
+				label: '移出全部成员',
+				disabled: count === 0,
+				onClick: () => void confirmMsgbox('移出全部成员', `组内 ${count} 个成员会话将全部移出，各自回到普通会话列表并保留历史。主会话与讨论组保留，之后还能再加入会话。`).then((ok) => {
+					if (ok) runGroupAction(() => actions.removeAllMembers(group.id), '移出失败');
+				}),
+			},
+			{
+				type: 'normal',
 				value: 'dissolve',
 				label: '解散讨论组',
-				onClick: () => void confirmMsgbox('解散讨论组', '成员将全部移出，主会话与历史消息保留，之后还能再加入会话。', '解散', 'primary').then((ok) => {
-					if (ok) void actions.dissolveGroup(group.id);
+				onClick: () => void confirmMsgbox('解散讨论组', `成员将全部移出，主会话与讨论组一起删除。成员会话与各自的历史保留。此操作不可撤销。`, '解散', 'primary').then((ok) => {
+					if (ok) runGroupAction(() => actions.dissolveGroup(group.id), '解散失败');
 				}),
 			},
 			{
 				type: 'normal',
 				value: 'delete-group',
-				label: '删除整个讨论组',
-				onClick: () => void confirmMsgbox('删除整个讨论组', '将解散讨论组并删除主会话（成员会话与各自的历史保留）。此操作不可撤销。', '删除').then((ok) => {
-					if (ok) void actions.deleteGroup(group.id);
+				label: '完全删除讨论组',
+				onClick: () => void confirmMsgbox('完全删除讨论组', `主会话与 ${count} 个成员会话都会被删除（各会话的历史与目录一起没）。此操作不可撤销。`, '完全删除').then((ok) => {
+					if (ok) runGroupAction(() => actions.deleteGroup(group.id), '删除失败');
 				}),
 			},
 		];

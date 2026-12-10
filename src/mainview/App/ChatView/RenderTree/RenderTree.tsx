@@ -392,15 +392,17 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 							onToggle={() => openState.toggle(openKey(), !isOpen())}
 							headClass={styles['reasoning-head']}
 							bodyClass={styles['reasoning-body']}
+							followBottom
 							head={
 								<>
 									<span class={styles['reasoning-caret']}>▶</span>
 									<span class={styles['reasoning-label']}>思考</span>
-									<span class={styles['reasoning-peek']}>{r().content.slice(-72)}</span>
+									<span class={styles['reasoning-peek']}>{r().content.slice(0, 256)}</span>
 								</>
 							}
 						>
-							{r().content}
+							{/* ⚠️ 必须包一层元素：贴底跟随靠 ResizeObserver，而 RO 观察不了纯文本节点 */}
+							<div>{r().content}</div>
 						</Collapsible>
 					);
 				}}

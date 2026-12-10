@@ -366,14 +366,18 @@ export function startHttpServer(options: { channel?: string } = {}) {
 				return;
 			}
 
-			// join / leave / dissolve / delete 都是 POST + JSON body（leave 按会话 id，其余按组 id）
-			if (req.method === 'POST' && /^\/api\/groups\/(join|leave|dissolve|delete)$/.test(path)) {
+			// 三档生命周期操作，都是 POST + JSON body（leave 按会话 id，其余按组 id）：
+			//   clear    = 移出全部成员（主会话 + 组保留，空组还能再加人）
+			//   dissolve = 解散讨论组（再删主会话与组）
+			//   delete   = 完全删除（再连成员会话一起删）
+			if (req.method === 'POST' && /^\/api\/groups\/(join|leave|clear|dissolve|delete)$/.test(path)) {
 				const action = path.slice('/api/groups/'.length);
 				const body = await readBody(req);
 				const params = JSON.parse(body || '{}') as { groupId?: string; conversationId?: string; conversationIds?: string[] };
-				let result: { ok: boolean; error?: string };
+				let result: { ok: boolean; error?: string; removedConversationIds?: string[] };
 				if (action === 'join') result = groupManager.joinToGroup(params.groupId ?? '', params.conversationIds ?? []);
 				else if (action === 'leave') result = groupManager.leaveGroup(params.conversationId ?? '');
+				else if (action === 'clear') result = groupManager.removeAllMembers(params.groupId ?? '');
 				else if (action === 'dissolve') result = groupManager.dissolveGroup(params.groupId ?? '');
 				else result = groupManager.deleteGroup(params.groupId ?? '');
 				sendJson(res, result.ok ? 200 : 400, result);

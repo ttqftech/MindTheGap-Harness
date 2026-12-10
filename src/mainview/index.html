@@ -331,16 +331,6 @@
         var MELODIES = {
           // A. 努比亚开机音（正谱）
           nubia: ['E6', 'C6', 'A5', 'D6', 'B5', 'G5', 'E6', 'G6', 'B6', 'C7'].map(hz),
-          // B. 帕赫贝尔《D 大调卡农》主题句（下行级进，古典辨识度最高）
-          canon: ['D4', 'C#4', 'A3', 'F#3', 'F3', 'C#3', 'E3', 'A2', 'F3', 'C#3'].map(hz),
-          // C. 五声宫调上行：宫商角徵羽 → 高八度 → 回落（明亮、上扬）
-          pentatonic: ['C4', 'D4', 'E4', 'G4', 'A4', 'C5', 'D5', 'E5', 'C5', 'C6'].map(hz),
-          // D. 原创动机：大九和弦式缓慢下行，末尾折返上扬（空灵、留白多）
-          drift: ['E5', 'C#5', 'A4', 'F#4', 'E4', 'C#4', 'Bb3', 'C#4', 'E4', 'A4'].map(hz),
-          // E. 明亮上行档：高八度起，一路往上叠，末音再翻高（偏电子开机铃的利落感）
-          brightUp: ['C5', 'E5', 'G5', 'C6', 'B5', 'G5', 'E5', 'G5', 'C6', 'E6'].map(hz),
-          // F. 低八度钟感档：整体压低，像铜钟而不是三角铁（想更沉就用这档）
-          lowBell: ['F3', 'A3', 'C4', 'F4', 'C4', 'A3', 'F3', 'C3', 'G3', 'C4'].map(hz),
         };
 
         // ★★★ 用这一款 ★★★
@@ -405,6 +395,10 @@
           actx = null;
         }
 
+        // 已排进音频时钟、还没到点的声部登记表：打断时按 t0 掐（见 cutPending）
+        // 每条 = { t0: 绝对起播时刻, g: 该声部自己的输出增益, srcs: 它的全部声源 }
+        var pending = [];
+
         // 打击瞬态用的白噪（60ms，平方衰减包络），建一次复用
         var noiseBuf = null;
         function strikeNoise() {
@@ -418,11 +412,16 @@
         }
 
         // spec / vel 可选：和弦轨复用同一条合成链，只是换音色规格、按实测音量打折
+        // 每个声部先并到自己的一条输出增益 vg 再进总线：打断时只压 vg，不碰总线，
+        // 于是「这条声部整条哑掉」与「别的声部（已在响的和弦）照常衰减」可以并存
         function strike(freq, atMs, durMs, spec, vel) {
           if (!actx) return;
           spec = spec || TIMBRE;
           var peak = spec.peak * (vel == null ? 1 : vel);
           var t0 = actx.currentTime + atMs / 1000;
+          var vg = actx.createGain();
+          vg.connect(bus);
+          var srcs = [];
           spec.partials.forEach(function (p) {
             var d = Math.max(0.05, (durMs / 1000) * p[2]);
             var osc = actx.createOscillator();
@@ -432,22 +431,26 @@
             g.gain.setValueAtTime(0.0001, t0);
             g.gain.exponentialRampToValueAtTime(peak * p[1], t0 + 0.006);
             g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
-            osc.connect(g).connect(bus);
+            osc.connect(g).connect(vg);
             osc.start(t0);
             osc.stop(t0 + d + 0.05);
+            srcs.push(osc);
           });
-          if (spec.noise <= 0) return;
-          var src = actx.createBufferSource();
-          src.buffer = strikeNoise();
-          var bp = actx.createBiquadFilter();
-          bp.type = 'bandpass';
-          bp.frequency.value = Math.min(9000, Math.max(2200, freq * 5.4));
-          bp.Q.value = 0.7;
-          var ng = actx.createGain();
-          ng.gain.setValueAtTime(peak * spec.noise, t0);
-          ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.06);
-          src.connect(bp).connect(ng).connect(bus);
-          src.start(t0);
+          if (spec.noise > 0) {
+            var src = actx.createBufferSource();
+            src.buffer = strikeNoise();
+            var bp = actx.createBiquadFilter();
+            bp.type = 'bandpass';
+            bp.frequency.value = Math.min(9000, Math.max(2200, freq * 5.4));
+            bp.Q.value = 0.7;
+            var ng = actx.createGain();
+            ng.gain.setValueAtTime(peak * spec.noise, t0);
+            ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.06);
+            src.connect(bp).connect(ng).connect(vg);
+            src.start(t0);
+            srcs.push(src);
+          }
+          pending.push({ t0: t0, g: vg, srcs: srcs });
         }
 
         // 水滴用的白噪：0.4s 平包络，落点 tick 与水花共用这一块，靠 GainNode 塑形
@@ -462,8 +465,8 @@
           return wetBuf;
         }
 
-        // 一段带通噪声：只换频段与包络
-        function noiseBurst(t0, freq, q, peak, dur) {
+        // 一段带通噪声：只换频段与包络（dest 由调用方给，好并进它那条声部的输出增益）
+        function noiseBurst(t0, freq, q, peak, dur, dest) {
           var src = actx.createBufferSource();
           src.buffer = wetNoise();
           var bp = actx.createBiquadFilter();
@@ -474,9 +477,10 @@
           g.gain.setValueAtTime(0.0001, t0);
           g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t0 + 0.002);
           g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-          src.connect(bp).connect(g).connect(bus);
+          src.connect(bp).connect(g).connect(dest || bus);
           src.start(t0);
           src.stop(t0 + dur + 0.02);
+          return src;
         }
 
         // ---- 水滴声：落水闷响 + 气泡上滑 + 一点水花 ----
@@ -489,6 +493,9 @@
           var p = (pitch == null ? 1 : pitch) * (0.93 + Math.random() * 0.15); // 音高 ±6%
           var top = p * (1150 + Math.random() * 160); // 上滑终点
           var bodyDur = 0.26 + Math.random() * 0.1; // 气泡尾长
+          var vg = actx.createGain(); // 这一颗水滴自己的输出增益（打断用，见 strike）
+          vg.connect(bus);
+          var srcs = [];
           // 落水闷响：低频下坠
           var thump = actx.createOscillator();
           thump.type = 'sine';
@@ -498,9 +505,10 @@
           tg.gain.setValueAtTime(0.0001, t0);
           tg.gain.exponentialRampToValueAtTime((0.18 + Math.random() * 0.1) * v, t0 + 0.005);
           tg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.12);
-          thump.connect(tg).connect(bus);
+          thump.connect(tg).connect(vg);
           thump.start(t0);
           thump.stop(t0 + 0.15);
+          srcs.push(thump);
           // 气泡腔体：上滑的「滴」主体
           var body = actx.createOscillator();
           body.type = 'sine';
@@ -510,9 +518,10 @@
           bg.gain.setValueAtTime(0.0001, t0);
           bg.gain.exponentialRampToValueAtTime(0.95 * v, t0 + 0.004);
           bg.gain.exponentialRampToValueAtTime(0.0001, t0 + bodyDur);
-          body.connect(bg).connect(bus);
+          body.connect(bg).connect(vg);
           body.start(t0);
           body.stop(t0 + bodyDur + 0.04);
+          srcs.push(body);
           // 腔体泛音：跟着上滑，收得更快
           var over = actx.createOscillator();
           over.type = 'sine';
@@ -522,11 +531,13 @@
           og.gain.setValueAtTime(0.0001, t0);
           og.gain.exponentialRampToValueAtTime((0.1 + Math.random() * 0.1) * v, t0 + 0.003);
           og.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.09);
-          over.connect(og).connect(bus);
+          over.connect(og).connect(vg);
           over.start(t0);
           over.stop(t0 + 0.12);
+          srcs.push(over);
           // 水花：短短一层，别做 4kHz 亮头（原曲没有）
-          noiseBurst(t0, 1450 + Math.random() * 400, 1.2 + Math.random() * 0.5, (0.04 + Math.random() * 0.05) * v, 0.09 + Math.random() * 0.06);
+          srcs.push(noiseBurst(t0, 1450 + Math.random() * 400, 1.2 + Math.random() * 0.5, (0.04 + Math.random() * 0.05) * v, 0.09 + Math.random() * 0.06, vg));
+          pending.push({ t0: t0, g: vg, srcs: srcs });
         }
 
         // ---- 城市声池：14 条各一个 Audio，每次挑当前没在响的那条 → 并行叠放，绝不打断上一条 ----
@@ -622,6 +633,7 @@
         var firedFinal = false;
 
         function start() {
+            if (finish.done) return; // 已经点过退出了：一个音都不要再排（退出后晚到的 start 也走这条）
             startAt = performance.now();
             for (var ni = 0; ni < MELODY.length; ni++) {
               // + NOTE_DELAY：与同一格城市声的出声点对齐（画面那侧不等，见 frame() 的挂钟跟拍）
@@ -640,10 +652,33 @@
             requestAnimationFrame(frame);
         }
 
+        // ---- 退出时的打断：把还没到点的声部整条哑掉，已在响的不动 ----
+        function cutPendingSound() {
+          if (!actx) return;
+          var now = actx.currentTime;
+          for (var i = 0; i < pending.length; i++) {
+            var pendingItem = pending[i];
+            if (pendingItem.t0 <= now) continue;
+            try {
+              pendingItem.g.gain.cancelScheduledValues(now);
+              pendingItem.g.gain.setValueAtTime(0, now);
+            } catch (e) {}
+            for (var j = 0; j < pendingItem.srcs.length; j++) {
+              try {
+                pendingItem.srcs[j].stop(now);
+              } catch (e) {}
+            }
+          }
+          pending.length = 0;
+        }
+
         // ---- 退出：淡出由本层自己做（不依赖 Solid 还活着）----
         function finish() {
           if (finish.done) return;
           finish.done = true;
+          // 退出即收声：还没响的音/和弦/水滴立刻取消；已响的尾巴自然衰减。
+          // 城市声与终章音轨是 <audio>，由 frame() 触发，finish.done 后 rAF 不再跑，也就不会再起新的。
+          cutPendingSound();
           window.__bootClosed = true; // 主进程侧的全屏退出据此触发（见 main.tsx）
           window.dispatchEvent(new Event('mtg-boot-close'));
           boot.classList.add('boot-hide');
@@ -654,6 +689,7 @@
         window.__bootFinish = finish;
 
         function frame() {
+          if (finish.done) return; // 已退出：本帧之后的城市声/贴图/终章一律不再起（这帧回调可能比淡出先到）
           var now = performance.now() - startAt;
           var idx = Math.round(now / NOTE_GAP);
           // 只配前 9 个音：第 10 个音是终章（固定音轨 + 固定图），不叠随机声图
@@ -676,7 +712,6 @@
               /* 声音缺席不影响画面 */
             }
           }
-          if (finish.done) return;
           if (now < endAt) {
             requestAnimationFrame(frame);
           } else {
@@ -689,6 +724,10 @@
 
         // ---- 点击退出：Solid 挂载前（__bootReady）一律不响应 ----
         boot.addEventListener('click', function () {
+          if (!window.__bootReady) return;
+          finish();
+        });
+        document.addEventListener('visibilitychange', function () {
           if (!window.__bootReady) return;
           finish();
         });

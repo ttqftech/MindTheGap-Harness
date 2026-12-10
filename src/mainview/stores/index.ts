@@ -497,6 +497,7 @@ export async function loadBackendState(): Promise<void> {
 			if (meta?.chatConfig) setState('chatConfig', cloneChatConfig(meta.chatConfig));
 		}
 	}
+	pruneUnreadConversations();	// 上次运行留下的未读 id 里可能有已被删掉的会话
 	lastSavedPatch = collectSettingsPatch();
 }
 
@@ -547,6 +548,7 @@ export async function syncConversationList(): Promise<void> {
 			}
 		}),
 	);
+	pruneUnreadConversations();
 }
 
 /**
@@ -606,6 +608,21 @@ export function isConversationUnread(conversationId: string): boolean {
 	return state.ui.unreadConversationIds.includes(conversationId);
 }
 
+/**
+ * 未读标记只对**还在列表里的会话**有意义。
+ *
+ * ⚠️ 这个标记是纯前端的、落 localStorage 的：会话（尤其是讨论组主会话 / 成员会话）被删掉以后，
+ * 那个 id 会一直留在这份数组里 —— 侧边栏没有对应行可以点开，绿点永远清不掉，而标题栏只认
+ * `length > 0`，于是一直亮着一个「有未读但永远看不到」的提示。每次列表同步后兜一次底。
+ */
+function pruneUnreadConversations(): void {
+	const alive = new Set(state.conversations.map((c) => c.id));
+	const next = state.ui.unreadConversationIds.filter((id) => alive.has(id));
+	if (next.length === state.ui.unreadConversationIds.length) return;
+	setState('ui', 'unreadConversationIds', next);
+	saveLocalSettings();
+}
+
 // #endregion
 
 // #region Actions
@@ -632,6 +649,25 @@ function animateSettingsProgress(target: 0 | 1) {
 		if (k < 1) settingsAnimFrame = requestAnimationFrame(step);
 	};
 	settingsAnimFrame = requestAnimationFrame(step);
+}
+
+/**
+ * 后端已经把会话删掉了：本地列表、当前选中、未读标记一起摘干净。
+ *
+ * ⚠️ 未读是纯前端 localStorage 的标记 —— 只从列表摘掉会话、漏清它的未读，
+ *   会留下一个侧栏根本点不到、标题栏却一直亮的绿点（`TitleBar` 只看 `unreadConversationIds.length`）。
+ *   讨论组的两档删除都会连会话一起删，所以统一走这里。
+ */
+function forgetConversations(ids: string[]): void {
+	if (ids.length === 0) return;
+	const gone = new Set(ids);
+	setState('conversations', (prev) => prev.filter((c) => !gone.has(c.id)));
+	if (state.activeConversationId && gone.has(state.activeConversationId)) setState('activeConversationId', null);
+	const unread = state.ui.unreadConversationIds;
+	if (unread.some((id) => gone.has(id))) {
+		setState('ui', 'unreadConversationIds', unread.filter((id) => !gone.has(id)));
+		saveLocalSettings();
+	}
 }
 
 export const actions = {
@@ -759,22 +795,33 @@ export const actions = {
 		if (result.ok) await syncConversationList();
 		return result;
 	},
-	async dissolveGroup(groupId: string): Promise<{ ok: boolean; error?: string }> {
-		const result = await agentBridge.dissolveGroup(groupId);
+	/**
+	 * ① 移出全部成员：成员各自回到普通会话列表、主会话与组保留（空组）。
+	 * 一个会话都不删，所以这里没有需要清掉的未读 / 本地条目。
+	 */
+	async removeAllMembers(groupId: string): Promise<{ ok: boolean; error?: string }> {
+		const result = await agentBridge.removeAllMembers(groupId);
 		if (result.ok) await syncConversationList();
 		return result;
 	},
-	/** 删除整个讨论组：主会话也会被后端删掉，本地列表同步摘掉它 */
+	/** ② 解散讨论组：成员全部移出 + 删主会话 + 删组；成员会话保留，本地只需摘掉主会话 */
+	async dissolveGroup(groupId: string): Promise<{ ok: boolean; error?: string }> {
+		const group = state.groups.find((g) => g.id === groupId);
+		const result = await agentBridge.dissolveGroup(groupId);
+		if (!result.ok) return result;
+		forgetConversations(result.removedConversationIds ?? (group ? [group.mainConversationId] : []));
+		await syncConversationList();
+		return { ok: true };
+	},
+	/** ③ 完全删除：主会话 + 全部成员会话都被后端删掉（含目录），本地条目与未读一起清 */
 	async deleteGroup(groupId: string): Promise<{ ok: boolean; error?: string }> {
 		const group = state.groups.find((g) => g.id === groupId);
+		const fallback = group ? [group.mainConversationId, ...group.members.map((m) => m.conversationId)] : [];
 		const result = await agentBridge.deleteGroup(groupId);
 		if (!result.ok) return result;
-		if (group) {
-			setState('conversations', (prev) => prev.filter((c) => c.id !== group.mainConversationId));
-			if (state.activeConversationId === group.mainConversationId) setState('activeConversationId', null);
-		}
+		forgetConversations(result.removedConversationIds ?? fallback);
 		await syncConversationList();
-		return result;
+		return { ok: true };
 	},
 	async renameConversation(id: string, title: string) {
 		setState(

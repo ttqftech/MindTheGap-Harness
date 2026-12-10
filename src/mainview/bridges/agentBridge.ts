@@ -566,8 +566,21 @@ export async function leaveGroup(conversationId: string): Promise<{ ok: boolean;
 	}
 }
 
-/** 解散：成员全部移出，主会话与组对象保留（之后还能再加会话） */
-export async function dissolveGroup(groupId: string): Promise<{ ok: boolean; error?: string }> {
+/** 移出全部成员：主会话与组对象保留（空组，之后还能再加会话），成员会话各自回到普通列表 */
+export async function removeAllMembers(groupId: string): Promise<{ ok: boolean; error?: string }> {
+	try {
+		return await httpFetch('/api/groups/clear', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ groupId }),
+		});
+	} catch (e) {
+		return { ok: false, error: businessError(e) };
+	}
+}
+
+/** 解散讨论组：移出全部成员 + 删主会话 + 删组对象（成员会话保留）。返回值里带真被删掉的会话 id */
+export async function dissolveGroup(groupId: string): Promise<{ ok: boolean; error?: string; removedConversationIds?: string[] }> {
 	try {
 		return await httpFetch('/api/groups/dissolve', {
 			method: 'POST',
@@ -579,8 +592,8 @@ export async function dissolveGroup(groupId: string): Promise<{ ok: boolean; err
 	}
 }
 
-/** 删除整个讨论组：解散 + 删主会话 + 删组对象（成员会话保留） */
-export async function deleteGroup(groupId: string): Promise<{ ok: boolean; error?: string }> {
+/** 完全删除：解散 + 连成员会话一起删（各自的目录一起没） */
+export async function deleteGroup(groupId: string): Promise<{ ok: boolean; error?: string; removedConversationIds?: string[] }> {
 	try {
 		return await httpFetch('/api/groups/delete', {
 			method: 'POST',

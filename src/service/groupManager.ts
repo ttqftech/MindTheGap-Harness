@@ -28,7 +28,7 @@ import type { GroupRunHooks } from './runner';
 import { ensureConversationRoot, message } from './runner';
 import type { GroupRunHandle } from './runManager';
 import { broadcastToConversation, cancelRun, getRunner, groupChanged, notifyParentOfTerminal, registerGroupRun, startGroupMemberTurn, unregisterGroupRun } from './runManager';
-import { conversations, createConversation, discussionGroups, flushGroups, getConversationCtxById, groupOfConversation, settings, snapshot } from './storage';
+import { conversations, conversationMetas, createConversation, discussionGroups, flushGroups, getConversationCtxById, groupOfConversation, settings, snapshot } from './storage';
 import { getMode } from './plugins/loader';
 import { copyAttachmentToConversation } from './attachments';
 import { normalizeInterjections } from './interjections';
@@ -379,18 +379,43 @@ export function leaveGroup(conversationId: string): { ok: boolean; error?: strin
 	return { ok: true };
 }
 
-/** 解散 = 成员全部移出 + 移除 system，主会话与组对象保留，之后还能再加会话（D11） */
-export function dissolveGroup(groupId: string): { ok: boolean; error?: string } {
-	const group = discussionGroups[groupId];
-	if (!group) return { ok: false, error: `讨论组不存在: ${groupId}` };
-	cancelGroupRun(group.mainConversationId);
+/**
+ * 删一个会话本体（内存表 + 会话目录，storage 的 delete 会 rm 掉整个目录）。
+ * 顺序与 http-server 的 `DELETE /api/conversations/:id` 一致：先停 run、再回填父会话终态、再丢后台进程。
+ */
+function deleteConversationRecord(conversationId: string): void {
+	cancelRun(conversationId);
+	notifyParentOfTerminal(conversationId);
+	background.forgetConversation(conversationId);
+	delete conversations[conversationId];
+}
+
+/**
+ * 把组里全部成员摘出来 —— 三档生命周期操作的共同底座。
+ * `notify` = true：给每个成员补一条「你已被移出」system（会话还留着，历史要能解释）；
+ * `notify` = false：成员紧接着就要被删掉，别往即将删除的 ctx 里写字。
+ * 主会话与组对象留还是删，由调用方决定。
+ */
+function detachAllMembers(group: DiscussionGroup, notify: boolean): DiscussionGroupMember[] {
 	const removed = [...group.members];
+	group.members = [];
 	for (const member of removed) {
 		delete conversations[member.conversationId]?.groupId;
 		delete conversations[member.conversationId]?.groupRole;
-		appendEntry(member.conversationId, { role: 'system', content: LEAVE_TEXT_FOR_MEMBER });
+		if (notify) appendEntry(member.conversationId, { role: 'system', content: LEAVE_TEXT_FOR_MEMBER });
 	}
-	group.members = [];
+	return removed;
+}
+
+/**
+ * ① 移出全部成员：成员全部移出 + 补移除 system，**主会话与组对象保留**（空组，之后还能再加会话，D11）。
+ * 这一档不动任何会话文件，成员各自回到普通会话列表。
+ */
+export function removeAllMembers(groupId: string): { ok: boolean; error?: string } {
+	const group = discussionGroups[groupId];
+	if (!group) return { ok: false, error: `讨论组不存在: ${groupId}` };
+	cancelGroupRun(group.mainConversationId);
+	const removed = detachAllMembers(group, true);
 	if (removed.length > 0) {
 		appendEntry(group.mainConversationId, { role: 'system', content: `用户已将${removed.map((m) => m.displayName).join('、')} 从讨论组中移除。` });
 	}
@@ -398,20 +423,39 @@ export function dissolveGroup(groupId: string): { ok: boolean; error?: string } 
 	return { ok: true };
 }
 
-/** 删除整个讨论组：先解散，再删主会话与组对象（成员会话保留，历史不回滚） */
-export function deleteGroup(groupId: string): { ok: boolean; error?: string } {
+/**
+ * ② 解散讨论组：移出全部成员 + **删主会话** + 删组对象。
+ * 成员会话各自保留（历史不回滚），用户仍在普通会话列表里看到它们。
+ */
+export function dissolveGroup(groupId: string): { ok: boolean; error?: string; removedConversationIds?: string[] } {
 	const group = discussionGroups[groupId];
 	if (!group) return { ok: false, error: `讨论组不存在: ${groupId}` };
-	const result = dissolveGroup(groupId);
-	if (!result.ok) return result;
 	const mainId = group.mainConversationId;
-	cancelRun(mainId);
-	notifyParentOfTerminal(mainId);
-	background.forgetConversation(mainId);
-	delete conversations[mainId];
+	cancelGroupRun(mainId);
+	detachAllMembers(group, true);
 	delete discussionGroups[groupId];
+	deleteConversationRecord(mainId);
 	flushGroupsAndNotify();
-	return { ok: true };
+	logMsg(`[Group] 解散讨论组 ${groupId}：主会话 ${mainId} 已删除，成员会话保留`);
+	return { ok: true, removedConversationIds: [mainId] };
+}
+
+/**
+ * ③ 完全删除：解散 + **连成员会话一起删**（各自的目录一起没，不可撤销）。
+ * ⚠️ 与 ② 的唯一区别就是成员会话的生死；别把它合并进 ②，语义差在「历史还在不在」。
+ */
+export function deleteGroup(groupId: string): { ok: boolean; error?: string; removedConversationIds?: string[] } {
+	const group = discussionGroups[groupId];
+	if (!group) return { ok: false, error: `讨论组不存在: ${groupId}` };
+	const mainId = group.mainConversationId;
+	cancelGroupRun(mainId);
+	const memberIds = detachAllMembers(group, false).map((m) => m.conversationId);
+	delete discussionGroups[groupId];
+	for (const id of memberIds) deleteConversationRecord(id);
+	deleteConversationRecord(mainId);
+	flushGroupsAndNotify();
+	logMsg(`[Group] 完全删除讨论组 ${groupId}：主会话 ${mainId} + ${memberIds.length} 个成员会话已删除`);
+	return { ok: true, removedConversationIds: [...memberIds, mainId] };
 }
 
 /**
@@ -444,6 +488,40 @@ export function handleConversationDeletion(conversationId: string): void {
 /** 组列表（HTTP 下发用快照，避免把存储代理直接序列化出去） */
 export function listGroups(): DiscussionGroup[] {
 	return snapshot(Object.values(discussionGroups));
+}
+
+/**
+ * 启动时把组数据修正到自洽（幂等，每次启动跑一遍，`index.ts` 在 loadGroups 之后调）。
+ *
+ * ① **主会话已经不存在的组 → 删掉组对象**。主会话是组的中枢（唯一发话入口 + 轮转中枢），
+ *    没有它这个组谁也进不去；留在 groups.json 里只会让侧栏挂一个「有名字、计数写着 1、
+ *    却一行都点不到」的空壳 —— 用户报的「有未读但永远看不到它」多半就是这种壳。
+ * ② **会话 meta 上的 groupId 指向不存在的组 → 清掉 groupId / groupRole**。
+ *    ⚠️ 侧栏先按 `groupId` 把会话从普通列表里筛掉、再按组渲染，组不存在时它**两头都不显示**：
+ *    会话整个"消失"，它身上的未读标记自然也就永远清不掉。
+ *
+ * 只动明显坏掉的那几行，正常的组与会话一个字段都不碰。
+ */
+export function healGroups(): void {
+	const metas = conversationMetas();
+	const alive = new Set(metas.map((m) => m.id));
+	let droppedGroups = 0;
+	for (const group of Object.values(discussionGroups)) {
+		if (alive.has(group.mainConversationId)) continue;
+		delete discussionGroups[group.id];
+		droppedGroups++;
+		logMsg(`[Group] 启动修正：组 ${group.id}（${group.name ?? '未命名'}）的主会话 ${group.mainConversationId} 已不存在，删除该组`);
+	}
+	let released = 0;
+	for (const meta of metas) {
+		// ⚠️ 先用 meta 上的 groupId 判断，命中了才去碰 conversations[..]（那一步会把整份 ctx 读进内存）
+		if (!meta.groupId || discussionGroups[meta.groupId]) continue;
+		delete conversations[meta.id]?.groupId;
+		delete conversations[meta.id]?.groupRole;
+		released++;
+		logMsg(`[Group] 启动修正：会话 ${meta.id}（${meta.title}）指向不存在的组 ${meta.groupId}，已放回普通列表`);
+	}
+	if (droppedGroups > 0 || released > 0) flushGroups();	// 启动时没有 SSE 订阅者，不用广播
 }
 
 // #endregion

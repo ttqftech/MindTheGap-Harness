@@ -17,6 +17,7 @@
 
 import { loadGroups, loadSettings, settings, snapshot } from './storage';
 import { migrateGroupSeq } from './groupSeqMigration';
+import { healGroups } from './groupManager';
 import { startHttpServer, gracefulShutdown } from './http-server';
 import { mcpManager } from './mcp/manager';
 import { logMsg } from '../shared/utils';
@@ -29,6 +30,7 @@ const channel =
 await loadSettings();
 await loadGroups();
 migrateGroupSeq();	// 老讨论组补 groupSeq 水位线（幂等，见 groupSeqMigration.ts）
+healGroups();	// 修掉「主会话没了的组」与「指向不存在的组的会话」（幂等，见 groupManager.healGroups）
 startHttpServer({ channel });
 await mcpManager.syncAll(snapshot(settings.mcpServers)).catch((e) => {
 	logMsg.error(`[service] MCP 同步失败: ${(e as Error).message}`);

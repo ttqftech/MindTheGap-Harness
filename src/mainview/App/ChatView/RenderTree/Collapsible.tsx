@@ -1,4 +1,5 @@
-import type { JSX } from 'solid-js';
+import { onCleanup, type JSX } from 'solid-js';
+import { attachBottomFollow, type BottomFollow } from '@mainview/logic/bottomFollow';
 import styles from './RenderTree.module.css';
 
 /**
@@ -25,9 +26,18 @@ export default function Collapsible(props: {
 	bodyClass: string;
 	head: JSX.Element;
 	onContextMenu?: (e: MouseEvent) => void;
+	followBottom?: boolean;	// 给 children 挂贴底跟随
 	children: JSX.Element;
 }) {
 	const flag = () => (props.open ? '' : undefined);
+
+	let bottomFollow: BottomFollow | undefined;
+	const bodyRef = (el: HTMLDivElement) => {
+		bottomFollow?.dispose();
+		bottomFollow = props.followBottom ? attachBottomFollow(el) : undefined;
+	};
+	onCleanup(() => bottomFollow?.dispose());
+
 	return (
 		<div class={props.class} classList={props.classList ?? {}} data-open={flag()} oncontextmenu={props.onContextMenu}>
 			<div
@@ -48,7 +58,7 @@ export default function Collapsible(props: {
 			</div>
 			<div class={styles.collapsible} data-open={flag()}>
 				<div class={styles.clip}>
-					<div class={props.bodyClass}>{props.children}</div>
+					<div class={props.bodyClass} ref={bodyRef}>{props.children}</div>
 				</div>
 			</div>
 		</div>
