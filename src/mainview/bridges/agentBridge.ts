@@ -764,15 +764,15 @@ export async function setBasePrompt(basePrompt: string): Promise<boolean> {
  * ⚠️ 每个会话的 `chatConfig.safety` 各存一份；新会话默认档位在 `chatDefaults.safety`，
  * 由 snapshot / PATCH 读写。闸门在后端工具执行层，前端只负责选。
  */
-export type ToolSafety = 'readonly-strict' | 'readonly-smart' | 'normal' | 'smart' | 'off';
+export type ToolSafety = 'readonly-strict' | 'readonly-smart' | 'smart' | 'normal' | 'off';
 
 /** 档位清单（label / description 与后端语义一一对应；前端不擅自增删） */
 export const SAFETY_OPTIONS: { value: ToolSafety; label: string; description: string }[] = [
-	{ value: 'readonly-strict', label: '只读（严格）', description: '只有读取类工具，无 shell' },
-	{ value: 'readonly-smart', label: '只读（智能）', description: '只有读取类工具；shell 每次调用先过 LLM 审核，只放行无副作用的命令' },
-	{ value: 'normal', label: '普通', description: '全部工具可用；删除移入回收站（没有回收站则落到会话 backups/）' },
-	{ value: 'smart', label: '智能', description: '全部工具可用 + 删除进回收站；shell 调用过 LLM 审核，拦不可逆 / 越界 / 危险脚本' },
-	{ value: 'off', label: '无防护', description: '全部工具可用，无防护无审核' },
+	{ value: 'readonly-strict', label: '严格只读', description: '只有读取类工具，无 shell' },
+	{ value: 'readonly-smart', label: '智能只读', description: '只有读取类工具；shell 每次调用先过 LLM 审核，只放行无副作用的命令' },
+	{ value: 'smart', label: '智能审批', description: '全部工具可用 + 删除进回收站；shell 调用过 LLM 审核，拦不可逆 / 越界 / 危险脚本' },
+	{ value: 'normal', label: '基础删除防护', description: '全部工具可用；删除移入回收站（没有回收站则落到会话 backups/）' },
+	{ value: 'off', label: '权限全开', description: '全部工具可用，无防护无审核' },
 ];
 
 // #endregion

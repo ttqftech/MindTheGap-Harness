@@ -25,7 +25,7 @@ export type ServiceHealth = {
 	build: BuildInfo;
 };
 
-export const version = '0.1';
+export const version = '0.3';
 
 declare global {
 	/** 由 bundler 的 define 整体替换成对象字面量 */

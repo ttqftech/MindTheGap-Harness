@@ -118,7 +118,7 @@
 
 	/* 文字 */
 	--text-primary: hwb(35 95% 5%);
-	--text-primary-strong: hwb(35 100% 0%);
+	--text-primary-strong: var(--accent);
 	--text-secondary: hwb(35 80% 20%);
 	--text-tertiary: hwb(35 60% 40%);
 	--text-placeholder: hwb(35 60% 40% / 0.4);
@@ -195,7 +195,7 @@
 
 	/* 文字 */
 	--text-primary: hwb(0 20% 80%);
-	--text-primary-strong: hwb(35 0% 50%);
+	--text-primary-strong: hwb(35 0% 35%);
 	--text-secondary: hwb(35 35% 65%);
 	--text-tertiary: hwb(35 50% 50%);
 	--text-placeholder: hwb(35 50% 50% / 0.4);

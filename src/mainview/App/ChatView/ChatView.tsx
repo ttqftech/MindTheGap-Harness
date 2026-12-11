@@ -424,7 +424,8 @@ export default function ChatView() {
 	);
 	const currentModeLabel = () => {
 		const mode = appState.modes.find((m) => m.id === appState.chatConfig.modeId);
-		return mode ? `${mode.ui?.icon ?? ''} ${mode.name}`.trim() : '🤖 默认';
+		return mode ? mode.name : '默认';
+		// return mode ? `${mode.ui?.icon ?? ''} ${mode.name}`.trim() : '🤖 默认';
 	};
 	const applyMode = (value: string) => {
 		if (isGenerating()) return;	// 运行期间禁止改模式
@@ -1078,9 +1079,8 @@ export default function ChatView() {
 
 			{/* 输入区域 */}
 			<div class={styles.inputArea}>
-				<div class={styles['input-wrapper']}>
+				<div class={styles.inputWrapper}>
 					<textarea
-						class={styles['input-textarea']}
 						placeholder={canInterject()
 							? inDiscussionGroup()
 								? '讨论进行中：发送会作为中途插话写入所有会话，不打断当前发言'
@@ -1106,7 +1106,7 @@ export default function ChatView() {
 
 					{/* 待发送的媒体：本地 object URL 出缩略图；点缩略图弹 Msgbox 调清晰度 */}
 					<Show when={pendingMedia().length > 0}>
-						<div class={styles['input-attachments']}>
+						<div class={styles.attachmentList}>
 							<For each={pendingMedia()}>{(item, index) => {
 								const media = item.task;
 								const task = () => mediaProgress()[item.id];
@@ -1156,146 +1156,67 @@ export default function ChatView() {
 						</div>
 					</Show>
 
-					<div class={styles['input-toolbar']}>
-						{/* 一个 ➕ 通吃图片 / 视频 / 音频：选完文件后按类型分流并检查模型能力 */}
-						<button
-							class={`${styles['ctx-chip']} ${styles['add-media-chip']}`}
-							title="添加图片 / 视频 / 音频，也可以直接拖进窗口"
-							disabled={sending()}
-							onclick={pickMedia}
-						>
-							<span class={styles['ctx-chip-text']}>➕</span>
-						</button>
-
-						{/* 运行文件夹 */}
-						<button
-							class={styles['ctx-chip']}
-							title="运行文件夹（决定 Agent 的工作目录）"
-							disabled={isGenerating()}
-							onclick={(e) => openChipMenu(folderMenu(), onFolderChange, e.currentTarget)}
-						>
-							<FolderChipIcon />
-							<span class={styles['ctx-chip-text']}>{currentFolderDisplay()}</span>
-						</button>
-
-						{/* 运行模式 */}
-						<button
-							class={styles['ctx-chip']}
-							title="运行模式"
-							disabled={isGenerating()}
-							onclick={(e) => openChipMenu(modeMenu(), applyMode, e.currentTarget)}
-						>
-							<span class={styles['ctx-chip-text']}>{currentModeLabel()}</span>
-						</button>
-
-						{/* 模型 */}
-						<button
-							class={styles['ctx-chip']}
-							title="选择模型"
-							disabled={isGenerating()}
-							onclick={(e) => openChipMenu(modelMenu(), applyModel, e.currentTarget)}
-						>
-							<span class={styles['state-dot']} />
-							<span class={styles['ctx-chip-text']}>{currentModelDisplay()}</span>
-						</button>
-
-						{/* 工具安全性（全局开关：与模式无关，所有插件共用） */}
-						<button
-							class={`${styles['ctx-chip']} ${styles['safety-chip']}`}
-							classList={{
-								[styles['is-on']]: appState.chatConfig.safety === 'off',
-								[styles['is-warn']]: appState.chatConfig.safety === 'readonly-strict' || appState.chatConfig.safety === 'readonly-smart',
-							}}
-							title="工具安全性：全局开关，换模式不影响它；改完对之后的运行生效"
-							onclick={(e) => openChipMenu(safetyMenu(), applySafety, e.currentTarget)}
-						>
-							<span class={styles['ctx-chip-text']}>安全性 · {safetyLabel()}</span>
-						</button>
-
-						{/* 内置 mock（开发用） */}
-						<button
-							class={`${styles['ctx-chip']} ${styles['mock-chip']}`}
-							classList={{ [styles['is-on']]: appState.mock.enabled }}
-							title="内置 mock：LLM 走假模型，工具仍真实执行"
-							disabled={isGenerating()}
-							onclick={(e) => openMockMenu(e.currentTarget)}
-						>
-							<span class={styles['ctx-chip-text']}>
-								{appState.mock.enabled ? `mock · ${currentScenarioLabel()}` : 'mock 关'}
-							</span>
-						</button>
-
-						<span class={styles['input-toolbar-spacer']} />
-
-						{/* 上下文用量：发送按钮左边。普通会话 / 组内成员显示自己的根 Agent，讨论组主会话显示用量最高的成员；悬停弹出明细 */}
-						<Show when={contextUsage().length > 0}>
-							<div class={styles['ctx-usage']}>
-								<div class={styles['ctx-usage-pop']}>
-									<div class={styles['ctx-usage-title']}>
-										{isGroupMain()
-											? '各成员会话的上下文用量（上次主链请求的输入 + 输出 + 之后新增消息）'
-											: '上下文用量（上次主链请求的输入 + 输出 + 之后新增消息）'}
-									</div>
-									<For each={contextUsage()}>{(row) => (
-										<div
-											class={styles['ctx-usage-row']}
-											style={{ 'padding-left': `${Math.min(row.depth, 4) * 12}px` }}
-										>
-											<span class={styles['ctx-usage-name']} title={row.agentName}>
-												{row.label ?? (row.depth === 0 ? '根 Agent' : row.agentName)}
-											</span>
-											<span class={styles['ctx-usage-count']}>
-												{row.estimated ? '≈' : ''}{fmtTokens(row.tokens)}{row.limit ? ` / ${fmtTokens(row.limit)}` : ''}
-											</span>
-											<span
-												class={styles['ctx-usage-percent']}
-												classList={{ [styles['is-warn']]: !!row.percent && row.percent >= 90 }}
-											>
-												{percentText(row.percent)}
-											</span>
-										</div>
-									)}</For>
-								</div>
-								<button
-									class={styles['ctx-usage-chip']}
-									title={isGroupMain() ? '讨论组主会话：显示用量最高的成员；悬停可看全部成员' : '根 Agent 的上下文占用；悬停可看每个子 Agent'}
-								>
-									<span class={styles['ctx-chip-text']}>
-										ctx {isGroupMain() ? `${chipContextUsage()!.label} ` : ''}{chipContextUsage()!.estimated ? '≈' : ''}{fmtTokens(chipContextUsage()!.tokens)} · {percentText(chipContextUsage()!.percent)}
-									</span>
-								</button>
-							</div>
-						</Show>
-
-						<button
-							class={styles['input-send-btn']}
-							classList={{ [styles['is-busy']]: sending() }}
-							title={sending() ? '正在准备媒体…' : canInterject() ? '发送（作为中途插话，不打断当前运行）' : '发送'}
-							onclick={() => void handleSend()}
-							disabled={sending() || (!inputText().trim() && !pendingMedia().length)}
-						>
-							<Show when={sending()} fallback={<SendIcon />}>
-								<span class={styles['send-spinner']} />
-							</Show>
-						</button>
-						<Show when={isGenerating()}>
+					<div class={styles.inputToolbar}>
+						<div class={styles.left}>
 							<button
-								class={styles['input-stop-btn']}
-								title="停止生成"
-								onclick={() => void stopRun()}
+								class={`${styles.toolButton} ${styles['add-media-chip']}`}
+								title="添加图片 / 视频 / 音频，也可以直接拖进窗口"
+								disabled={sending()}
+								onclick={pickMedia}
 							>
-								<StopIcon />
+								<span class={styles['ctx-chip-text']}>➕</span>
 							</button>
-						</Show>
-					</div>
+						</div>
 
-					{/* 模式参数：由当前 mode.json 的 form 动态生成，选项通过变量覆盖 Agent 配置与提示词 */}
-					<Show when={paramControls().length > 0}>
-						<div class={styles['input-params']}>
+						<div class={styles.middle}>
+							{/* 运行文件夹 */}
+							<button
+								class={styles.toolButton}
+								title="运行文件夹（决定 Agent 的工作目录）"
+								disabled={isGenerating()}
+								onclick={(e) => openChipMenu(folderMenu(), onFolderChange, e.currentTarget)}
+							>
+								<FolderChipIcon />
+								<span class={styles['ctx-chip-text']}>{currentFolderDisplay()}</span>
+							</button>
+
+							{/* 运行模式 */}
+							<button
+								class={styles.toolButton}
+								title="运行模式"
+								disabled={isGenerating()}
+								onclick={(e) => openChipMenu(modeMenu(), applyMode, e.currentTarget)}
+							>
+								<span class={styles['ctx-chip-text']}>{currentModeLabel()}</span>
+							</button>
+
+							{/* 模型 */}
+							<button
+								class={styles.toolButton}
+								title="选择模型"
+								disabled={isGenerating()}
+								onclick={(e) => openChipMenu(modelMenu(), applyModel, e.currentTarget)}
+							>
+								<span class={styles['ctx-chip-text']}>{currentModelDisplay()}</span>
+							</button>
+
+							{/* 工具安全性（全局开关：与模式无关，所有插件共用） */}
+							<button
+								class={`${styles.toolButton} ${styles['safety-chip']}`}
+								classList={{
+									[styles['is-danger']]: appState.chatConfig.safety === 'off',
+									[styles['is-warn']]: appState.chatConfig.safety === 'readonly-strict' || appState.chatConfig.safety === 'readonly-smart',
+								}}
+								title="工具安全性：全局开关，换模式不影响它；改完对之后的运行生效"
+								onclick={(e) => openChipMenu(safetyMenu(), applySafety, e.currentTarget)}
+							>
+								<span class={styles['ctx-chip-text']}>{safetyLabel()}</span>
+							</button>
+
 							<For each={paramControls()}>
 								{(control) => (
 									<button
-										class={styles['param-chip']}
+										class={`${styles.toolButton} ${styles['param-chip']}`}
 										title={control.description ?? `${control.label}（覆盖变量 ${control.key}）`}
 										disabled={isGenerating()}
 										onclick={(e) => openParamMenu(control, e.currentTarget)}
@@ -1313,8 +1234,84 @@ export default function ChatView() {
 									</button>
 								)}
 							</For>
+
+							{/* 内置 mock（开发用） */}
+							<button
+								class={`${styles.toolButton} ${styles['mock-chip']}`}
+								classList={{ [styles['is-on']]: appState.mock.enabled }}
+								title="内置 mock：LLM 走假模型，工具仍真实执行"
+								disabled={isGenerating()}
+								onclick={(e) => openMockMenu(e.currentTarget)}
+							>
+								<span class={styles['ctx-chip-text']}>
+									{appState.mock.enabled ? `mock · ${currentScenarioLabel()}` : 'mock 关'}
+								</span>
+							</button>
+
 						</div>
-					</Show>
+
+						<div class={styles.right}>
+							{/* 上下文用量：发送按钮左边。普通会话 / 组内成员显示自己的根 Agent，讨论组主会话显示用量最高的成员；悬停弹出明细 */}
+							<Show when={contextUsage().length > 0}>
+								<div class={styles.ctxUsage}>
+									<div class={styles.popup}>
+										<div class={`${styles.title} ${styles.row}`}>
+											{/* 上下文用量算法：上次主链请求的输入 + 输出 + 之后新增消息 */}
+											{isGroupMain() ? '各成员会话的上下文用量' : '上下文用量'}
+										</div>
+										<For each={contextUsage()}>{(row) => (
+											<div
+												class={styles.row}
+												style={{ 'padding-left': `${Math.min(row.depth, 4) * 12}px` }}
+											>
+												<span class={styles.name} title={row.agentName}>
+													{row.label ?? (row.depth === 0 ? '根 Agent' : row.agentName)}
+												</span>
+												<span class={styles.count}>
+													{row.estimated ? '≈' : ''}{fmtTokens(row.tokens)}{row.limit ? ` / ${fmtTokens(row.limit)}` : ''}
+												</span>
+												<span
+													class={styles.percent}
+													classList={{ [styles['is-warn']]: !!row.percent && row.percent >= 80 }}
+												>
+													{percentText(row.percent)}
+												</span>
+											</div>
+										)}</For>
+									</div>
+									<button
+										class={styles.toolButton}
+										title={isGroupMain() ? '讨论组主会话：显示用量最高的成员；悬停可看全部成员' : '根 Agent 的上下文占用；悬停可看每个子 Agent'}
+									>
+										<span class={styles['ctx-chip-text']}>
+											{isGroupMain() ? `${chipContextUsage()!.label} ` : ''}{chipContextUsage()!.estimated ? '≈' : ''}{fmtTokens(chipContextUsage()!.tokens)} · {percentText(chipContextUsage()!.percent)}
+										</span>
+									</button>
+								</div>
+							</Show>
+
+							<button
+								class={styles['input-send-btn']}
+								classList={{ [styles['is-busy']]: sending() }}
+								title={sending() ? '正在准备媒体…' : canInterject() ? '发送（作为中途插话，不打断当前运行）' : '发送'}
+								onclick={() => void handleSend()}
+								disabled={sending() || (!inputText().trim() && !pendingMedia().length)}
+							>
+								<Show when={sending()} fallback={<SendIcon />}>
+									<span class={styles['send-spinner']} />
+								</Show>
+							</button>
+							<Show when={isGenerating()}>
+								<button
+									class={styles['input-stop-btn']}
+									title="停止生成"
+									onclick={() => void stopRun()}
+								>
+									<StopIcon />
+								</button>
+							</Show>
+						</div>
+					</div>
 				</div>
 
 				<div class={styles['input-hint']}>{sending() ? '正在发送…' : canInterject() ? 'enter 插话 · shift + enter 换行 · esc 中断运行' : 'enter 发送 · shift + enter 换行 · esc 中断运行'}</div>

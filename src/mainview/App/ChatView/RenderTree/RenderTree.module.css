@@ -773,3 +773,117 @@
 		padding-top: 8px;
 	}
 }
+
+/* ---------- 大回合（Turn）/ 工作段（WorkSegment）：两层折叠 ---------- */
+
+/*
+ * ⚠️ 这两个块只复用 .collapsible / .clip 的高度动画，头部是自己画的：
+ *    因为折叠态要显示概览 + 正文，展开后那两行必须一起藏起来、只剩一个按钮。Collapsible 的头部常驻，做不到这一点。
+ * ⚠️ 内容区仍常驻 DOM（被裁掉），所以流式增量不会让整块重挂；padding 只能放在 .turnBody / .workBody 里。
+ */
+
+.turnSection {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	> * {
+		min-width: 0;
+	}
+}
+.turnHeader {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 24px;
+	> .message-head {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	> .run-summary {
+		flex-shrink: 0;
+		margin-top: 0;
+	}
+}
+.turnAnswer {
+	min-width: 0;
+	/* padding-left: 30px; */
+	font-size: var(--fs-m);
+	line-height: 1.8em;
+	color: var(--text-primary-strong);
+}
+.turnBody {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	/* padding: 8px 0 2px 30px; */
+	> * {
+		min-width: 0;
+	}
+}
+
+.turnToggle, .workToggle {
+	flex-shrink: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 1px solid var(--border-input);
+	border-radius: var(--r-xs);
+	background-color: var(--bg-sub1-header);
+	font-size: 9px;
+	line-height: 1;
+	color: var(--text-placeholder);
+	cursor: pointer;
+	user-select: none;
+
+	&:hover {
+		border-color: var(--accent);
+		color: var(--accent);
+	}
+}
+
+.workSegment {
+	display: flex;
+	/* flex-direction: column; */
+	gap: 8px;
+	min-width: 0;
+	.workBody {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		/* padding: 6px 0 2px 30px; */
+		> * {
+			min-width: 0;
+		}
+	}
+	/* 正文走 MarkdownText 正常渲染（字号 / 行高 / 颜色由 .markdownBody 自己管），这里只保住不撑宽容器 */
+	.workText {
+		min-width: 0;
+	}
+	/* 概览贴在正文下方，只是一行小字，不另起一块 */
+	.workStat {
+		line-height: 22px;
+		font-size: var(--fs-xs);
+		color: var(--text-primary-strong);
+	}
+}
+.workHead {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	min-width: 0;
+}
+
+/*
+ * 折叠态内容区是纯布局容器：⚠️ 不要加背景 / 边框 / padding / gap。
+ * 正文要像展开后那样裸露，且上下顶格（贴住按钮顶部、概览紧贴正文下方），不留空白。
+ */
+.workSummary {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+
+}

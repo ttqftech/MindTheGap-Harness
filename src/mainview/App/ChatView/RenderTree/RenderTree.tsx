@@ -1,4 +1,4 @@
-import { Index, For, Show, Switch, Match, createSignal } from 'solid-js';
+import { Index, For, Show, Switch, Match, createSignal, createMemo } from 'solid-js';
 import { useTooltip, type MenuItem } from 'ffbox-ui';
 import type { RenderAgentNode, RenderBlock, RenderLlmBlock, RenderSubBlock, RenderToolSub, RunUsage } from '@mainview/logic/projection';
 import { runOfTurn, requestRefOf } from '@mainview/logic/projection';
@@ -15,12 +15,22 @@ import {
 	ReflectionIcon, McpIcon,
 	TOOL_ARGS_LIMIT, TOOL_OUTPUT_LIMIT, PURPOSE_LABEL, STATUS_LABEL,
 	truncateWithNote, fmtUsageTriple, USAGE_GLYPH, fmtDuration, fmtClock, fmtSize, parseMcpName,
+	fmtElapsed, clockNow,
 } from './shared';
+import {
+	AUTO_COLLAPSE_ALL_WORK_SEGMENTS, groupTurns, segmentStatText, segmentItemOf, standaloneBlockOf,
+	type TurnGroup, type WorkSegment,
+} from './segments';
 import styles from './RenderTree.module.css';
 
 /** 音频那行小字：文件名 · 格式 · 时长（时长拿不到就省略） */
 function audioMeta(audio: LlmAudioRef): string {
 	return `${audio.name} · ${audio.format}${audio.duration ? ` · ${audio.duration.toFixed(1)}s` : ''}`;
+}
+
+/** 大回合耗时：短用时给小数秒，超过一分钟换 mm:ss */
+function fmtTaskDuration(ms: number): string {
+	return ms < 60000 ? fmtDuration(ms) : fmtElapsed(ms);
 }
 
 /**
@@ -718,12 +728,174 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 		</Index>
 	);
 
+	/**
+	 * 工作段（WorkSegment）：一段「沉默工作」的概览，展开后是它包含的原始 LLM 块。
+	 *
+	 * 折叠态 = 左侧按钮 + 一行统计 + 一行正文；展开态那两行一起藏起来，头部只剩一个收起按钮。
+	 * ⚠️ 这不是 Collapsible 的变形：Collapsible 的头部常驻，而这里展开后只留按钮，所以自己画 DOM，
+	 *    只复用 `.collapsible` / `.clip` 那套 0fr↔1fr 高度动画。
+	 */
+	const renderWorkSegment = (
+		segment: () => WorkSegment,
+		isLastTurn: () => boolean,
+		isLastSegment: () => boolean,
+		convId: () => string,
+	) => {
+		const openKey = () => `segment:${segment().key}`;
+		// 默认只有全树最后一段自动展开；常量开关可以改成所有段一律折叠
+		const autoOpen = () => !AUTO_COLLAPSE_ALL_WORK_SEGMENTS && isLastTurn() && isLastSegment();
+		const isOpen = () => openState.isOpen(openKey(), autoOpen());
+		const showStat = () => segment().toolCalls > 0 || segment().llmCalls > 1;	// 有后续工作才显示 stat。否则「0 次工具调用，1 次 LLM 调用」没有意义
+		return (
+			<div class={styles.workSegment}>
+				<button
+					class={styles.workToggle}
+					type="button"
+					title={isOpen() ? '收起这段工作' : '展开这段工作'}
+					aria-expanded={isOpen()}
+					onclick={() => openState.toggle(openKey(), !isOpen())}
+				>
+					{isOpen() ? '▼' : '▶'}
+				</button>
+				<div>
+					<div class={styles.collapsible} data-open={isOpen() ? '' : undefined}>
+						<div class={styles.clip}>
+							<div class={styles.workBody}>
+								<Index each={segment().blocks}>
+									{(block, bi) => renderBlock(
+										block,
+										true,
+										() => isLastTurn() && isLastSegment() && bi === segment().blocks.length - 1,
+										convId,
+									)}
+								</Index>
+							</div>
+						</div>
+					</div>
+					<Show when={!isOpen()}>
+						{/* 正文出现在最早、工具调用都是它之后的事，所以正文在上、概览在下且裸露渲染 */}
+						<Show when={segment().text}>
+							{(text) => <div class={styles.workText}><MarkdownText text={text()} /></div>}
+						</Show>
+						<Show when={showStat()}>
+							<div class={styles.workStat}>{segmentStatText(segment())}</div>
+						</Show>
+					</Show>
+				</div>
+			</div>
+		);
+	};
+
+	/**
+	 * 大回合（Turn）：一条用户发言及其引发的全部工作。
+	 *
+	 * 折叠态只留最终正文 + 常驻开销；展开态把正文藏起来（完整内容里本来就有它），露出工作段列表。
+	 * ⚠️ 默认策略与工作段不同：历史大回合一律折叠；最后一个在 agentLoop 还在跑时展开、跑完自动收起。
+	 */
+	const renderTurnSection = (
+		group: () => TurnGroup,
+		renderAgentNode: () => RenderAgentNode,
+		isLastTurn: () => boolean,
+		loopRunning: () => boolean,
+		convId: () => string,
+	) => {
+		const openKey = () => `turn:${group().key}`;
+		const autoOpen = () => isLastTurn() && loopRunning();
+		const isOpen = () => openState.isOpen(openKey(), autoOpen());
+		const flag = () => (isOpen() ? '' : undefined);
+		/** 本回合最后一个工作段：它的默认展开、以及段内子块的「最后一组」都靠它判定 */
+		const lastSegmentKey = () => {
+			const items = group().items;
+			for (let i = items.length - 1; i >= 0; i--) {
+				if (items[i].kind === 'segment') return items[i].key;
+			}
+			return undefined;
+		};
+		/** 耗时只认后端时间戳；还在跑的最后一个回合用 clockNow() 往前走 */
+		const elapsedMs = () => Math.max(0, (isLastTurn() && loopRunning() ? clockNow() : group().lastUpdatedAt) - group().startedAt);
+		return (
+			<div class={styles.turnSection} data-open={flag()}>
+				<Show when={group().user}>
+					{(user) => renderBlock(() => user(), true, () => false, convId)}
+				</Show>
+				<div class={styles.turnHeader}>
+					<button
+						class={styles.turnToggle}
+						type="button"
+						title={isOpen() ? '收起这次发言的过程' : '展开这次发言的过程'}
+						aria-expanded={isOpen()}
+						onclick={() => openState.toggle(openKey(), !isOpen())}
+					>
+						{isOpen() ? '▼' : '▶'}
+					</button>
+					<Show when={group().showAgentHeader}>{renderAgentHeaderFor(renderAgentNode)}</Show>
+					<div class={styles['run-summary']} style={{ 'margin-left': 'auto' }} {...useTooltip(runSummaryTooltip(group().run), 'tl')}>
+						<span class={styles['summary-chip']}>
+							<span class={styles['summary-chip-key']}>耗时</span>
+							{fmtTaskDuration(elapsedMs())}
+						</span>
+						<Show when={group().run.total.calls > 0}>
+							<span class={styles['summary-chip']}>
+								<span class={styles['summary-chip-key']}>LLM 调用</span>
+								{group().run.total.calls}
+							</span>
+							<span class={styles['summary-chip']}>
+								<span class={styles['summary-chip-key']}>tokens</span>
+								{fmtUsageTriple(group().run.total.input, group().run.total.cached, group().run.total.output)}
+							</span>
+						</Show>
+					</div>
+				</div>
+				<Show when={!isOpen() ? group().finalText : undefined}>
+					{(text) => <div class={styles.turnAnswer}><MarkdownText text={text()} /></div>}
+				</Show>
+				<div class={styles.collapsible} data-open={flag()}>
+					<div class={styles.clip}>
+						<div class={styles.turnBody}>
+							<Index each={group().items}>
+								{(item) => (
+									<Switch>
+										<Match when={segmentItemOf(item())}>
+											{/* 一组被合并起来的 LLM 块（一段「沉默工作」） */}
+											{(segment) => renderWorkSegment(() => segment(), isLastTurn, () => item().key === lastSegmentKey(), convId)}
+										</Match>
+										<Match when={standaloneBlockOf(item())}>
+											{/* 不参与合并的单个块（错误块、组公告、孤儿子 Agent 等） */}
+											{(block) => renderBlock(() => block(), true, () => false, convId)}
+										</Match>
+									</Switch>
+								)}
+							</Index>
+						</div>
+					</div>
+				</div>
+			</div>
+		);
+	};
+
+	/**
+	 * 根实例的块序列 → 大回合列表。
+	 * 大回合：一条用户发言 + 它引发的全部 assistant 工作
+	 */
+	const renderTurns = (node: () => RenderAgentNode, convId: () => string) => {
+		// ⚠️ 分组结果每次投影都是新对象，所以三层都用 `<Index>` 按位置复用 DOM（与 renderBlocks 同理）；
+		// `createMemo` 只算一次分组，避免每个表达式各算一遍。
+		const groups = createMemo(() => groupTurns(node()));
+		const loopRunning = () => node().status === 'running' || node().status === 'pending';	// agentLoop 还在跑，最后一个大回合默认展开
+		return (
+			<Index each={groups()}>
+				{(group, gi) => renderTurnSection(group, node, () => gi === groups().length - 1, loopRunning, convId)}
+			</Index>
+		);
+	};
+
 	const renderNode = (currentNode: () => RenderAgentNode, isRoot: boolean, isTail: () => boolean) => {
 		// 附件 URL / 请求详情 / 回答提问都按**节点自己的会话**寻址（子 Agent = 独立会话）。
 		// ⚠️ 必须是 accessor：根节点跨会话常驻，捕获字符串会把首次挂载时的会话 id 钉死（同 props.convId 的教训）
 		const convId = () => currentNode().conversationId || props.convId;
 		if (isRoot) {
-			return <div class={styles['agent-reply']}>{renderBlocks(currentNode, true, isTail, convId)}</div>;
+			// 根实例走「大回合 → 工作段」两层折叠；子 Agent 没有用户发言，仍走原来的逐块渲染
+			return <div class={styles['agent-reply']}>{renderTurns(currentNode, convId)}</div>;
 		}
 		const openKey = () => `node:${currentNode().agentInstanceId}`;
 		const isOpen = () => openState.isOpen(openKey(), isTail());
