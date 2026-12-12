@@ -3,6 +3,7 @@
  *
  * 与左侧边栏同一套语义：收起时整条归零（连 border 一起消失），展开时由 App 的
  * rightSidebarWidth 控制宽度。内容走主题令牌，随深浅色一起变。
+ * 两个区块都是 Collapsible，类名按所属区块嵌套，普通组件一律 lowerCamelCase。
  */
 
 .rightSidebar {
@@ -17,7 +18,6 @@
 	&.collapsed {
 		border-left: none;
 	}
-
 	/* 两个区块共处一栏：待办清单按内容自适应（最多 45%），后台任务吃掉剩下的高度 */
 	.section {
 		display: flex;
@@ -25,219 +25,191 @@
 		min-height: 0;
 		flex: 0 1 auto;
 		max-height: 45%;
-
-		&.section-tasks {
+		&.tasks {
 			flex: 1 1 auto;
 			max-height: none;
 			border-top: 1px solid var(--border);
 		}
-	}
-
-	.rightSidebar-header {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 12px;
-		flex-shrink: 0;
-	}
-
-	.rightSidebar-title {
-		font-family: var(--font-mono);
-		font-size: var(--fs-xxs);
-		color: var(--text-secondary);
-	}
-
-	.rightSidebar-count {
-		font-family: var(--font-mono);
-		font-size: var(--fs-xxxs);
-		color: var(--text-disabled);
-		background-color: var(--bg-chip);
-		padding: 1px 6px;
-		border-radius: var(--r-full);
-	}
-
-	.rightSidebar-toggle {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 18px;
-		height: 18px;
-		padding: 0;
-		border-radius: var(--r-sm);
-		color: var(--text-secondary);
-		transition: background-color var(--dur-fast), color var(--dur-fast);
-		&:hover {
-			background-color: var(--bg-hover);
-			color: var(--text-tertiary);
+		/* 基础动画在公用组件 Collapsible.module.css，这里只补侧栏的差异：
+		   过渡层吃掉 section 剩余高度，裁剪层变 flex column 让 .list 能内部滚动 */
+		.sectionCollapsible {
+			flex: 1;
+			min-height: 0;
 		}
-	}
-
-	.rightSidebar-list {
-		flex: 1;
-		min-height: 0;
-		overflow-y: auto;
-		overflow-x: hidden;
-		padding: 2px 8px 8px;
-	}
-
-	.rightSidebar-empty {
-		padding: 14px 8px;
-		font-size: var(--fs-s);
-		color: var(--text-disabled);
-		text-align: center;
-	}
-
-	.rightSidebar-item {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		padding: 3px 8px;
-		border-radius: var(--r-md);
-		cursor: default;
-		transition: background-color var(--dur-fast);
-		&:hover {
-			background-color: var(--bg-hover);
+		.sectionClip {
+			display: flex;
+			flex-direction: column;
 		}
-
-		.rightSidebar-checkbox {
+		.header {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 12px;
 			flex-shrink: 0;
-			font-size: var(--fs-s);
-			line-height: 1.5;
+			cursor: pointer;
+			user-select: none;
+			color: var(--text-secondary);
+			&:hover { background-color: var(--bg-hover); }
+			.title {
+				font-family: var(--font-mono);
+				font-size: var(--fs-xxs);
+				color: var(--text-secondary);
+			}
+			.count {
+				font-family: var(--font-mono);
+				font-size: var(--fs-xxxs);
+				color: var(--text-disabled);
+				background-color: var(--bg-chip);
+				padding: 1px 6px;
+				border-radius: var(--r-full);
+			}
+			.spacer { flex: 1; }
+			.caret {
+				flex-shrink: 0;
+				display: inline-flex;
+			}
 		}
-
-		.rightSidebar-text {
-			font-size: var(--fs-s);
-			color: var(--text-tertiary);
-			white-space: pre-wrap;
-			word-break: break-word;
+		.list {
+			flex: 1;
+			min-height: 0;
+			overflow-y: auto;
+			overflow-x: hidden;
+			padding: 2px 8px 8px;
+			.empty {
+				padding: 14px 8px;
+				font-size: var(--fs-s);
+				color: var(--text-disabled);
+				text-align: center;
+			}
+			/* 已完成项：删除线 + 更淡的颜色，不抢正在跑的那条的视觉 */
+			.item {
+				display: flex;
+				align-items: flex-start;
+				gap: 8px;
+				padding: 3px 8px;
+				border-radius: var(--r-md);
+				cursor: default;
+				transition: background-color var(--dur-fast);
+				&:hover { background-color: var(--bg-hover); }
+				&.done .subject {
+					color: var(--text-disabled);
+					text-decoration: line-through;
+				}
+				.todoBody {
+					min-width: 0;
+					display: flex;
+					flex-direction: column;
+					gap: 2px;
+				}
+				.subject {
+					font-size: var(--fs-s);
+					color: var(--text-tertiary);
+					white-space: pre-wrap;
+					word-break: break-word;
+				}
+				.description {
+					font-size: var(--fs-xxxs);
+					color: var(--text-disabled);
+					white-space: pre-wrap;
+					word-break: break-word;
+					line-height: 1.45;
+				}
+			}
+			.taskItem {
+				display: flex;
+				align-items: flex-start;
+				gap: 8px;
+				padding: 6px 8px;
+				border-radius: var(--r-md);
+				cursor: pointer;
+				transition: background-color var(--dur-fast);
+				&:hover {
+					background-color: var(--bg-hover);
+					.taskStop { opacity: 1; }
+				}
+				&.ended .taskTitle { color: var(--text-secondary); }
+				.taskMain {
+					flex: 1;
+					min-width: 0;
+					display: flex;
+					flex-direction: column;
+					gap: 2px;
+				}
+				.taskTitle {
+					font-size: var(--fs-s);
+					color: var(--text-tertiary);
+					white-space: nowrap;
+					overflow: hidden;
+					text-overflow: ellipsis;
+				}
+				.taskMeta {
+					display: flex;
+					align-items: center;
+					gap: 6px;
+					min-width: 0;
+				}
+				.taskStop {
+					flex-shrink: 0;
+					display: inline-flex;
+					align-items: center;
+					justify-content: center;
+					width: 18px;
+					height: 18px;
+					padding: 0;
+					border-radius: var(--r-sm);
+					color: var(--text-disabled);
+					opacity: 0;
+					transition: opacity var(--dur-fast), background-color var(--dur-fast), color var(--dur-fast);
+					&:hover {
+						background-color: var(--bg-chip);
+						color: var(--danger);
+					}
+				}
+			}
 		}
 	}
-
-	/* 已完成项：文字降级为 quieter，与左侧 conversation marker 的「跑完未读 = 绿色常亮」不同，
-	   这里用删除线 + 更淡的颜色表达「做完了」，不抢正在跑的那条的视觉。 */
-	.rightSidebar-item-done {
-		.rightSidebar-text {
-			color: var(--text-disabled);
-			text-decoration: line-through;
-		}
-	}
-
-	.rightSidebar-footer {
+	/* 统计行是待办清单折叠块的兄弟节点，不归任何 section 管 */
+	.footer {
 		display: flex;
 		align-items: center;
 		padding: 8px 12px 12px;
 		flex-shrink: 0;
+		.footerText {
+			font-family: var(--font-mono);
+			font-size: var(--fs-xxxs);
+			color: var(--text-tertiary);
+		}
 	}
-
-	.rightSidebar-footer-text {
+	/* 状态图标与下面两类都在列表 / 弹窗共用，放在栏一级才盖得住两边 */
+	.todoStatus {
+		flex-shrink: 0;
+		margin-top: 2px;
+		color: var(--text-tertiary);
+		&[data-status='doing'] {
+			color: var(--accent);
+			transform-box: fill-box;
+			transform-origin: center;
+			animation: todoSpin 1.4s linear infinite;
+		}
+		&[data-status='completed'] { color: var(--success); }
+		&[data-status='failed'] { color: var(--danger); }
+		&[data-status='stopped'] { color: var(--text-secondary); }
+	}
+	.taskCommand {
 		font-family: var(--font-mono);
 		font-size: var(--fs-xxxs);
-		color: var(--text-disabled);
-	}
-
-	/* ---- 后台任务条目 ---- */
-
-	.taskItem {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		padding: 6px 8px;
-		border-radius: var(--r-md);
-		cursor: pointer;
-		transition: background-color var(--dur-fast);
-		&:hover {
-			background-color: var(--bg-hover);
-		}
-
-		&.taskItem-ended .taskTitle {
-			color: var(--text-secondary);
-		}
-	}
-
-	.taskDot {
-		flex-shrink: 0;
-		width: 6px;
-		height: 6px;
-		margin-top: 6px;
-		border-radius: var(--r-full);
-		background-color: var(--text-disabled);
-
-		&[data-status='running'] {
-			background-color: var(--accent);
-			box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
-			animation: taskPulse 1.6s ease-in-out infinite;
-		}
-		&[data-status='completed'] {
-			background-color: var(--success);
-		}
-		&[data-status='failed'] {
-			background-color: var(--danger);
-		}
-	}
-
-	.taskMain {
-		flex: 1;
-		min-width: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.taskTitle {
-		font-size: var(--fs-s);
 		color: var(--text-tertiary);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-
-	.taskMeta {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		min-width: 0;
-	}
-
-	.taskCommand {
-		font-family: var(--font-mono);
-		font-size: var(--fs-xxxs);
-		color: var(--text-disabled);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
 	.taskElapsed {
 		flex-shrink: 0;
 		font-family: var(--font-mono);
 		font-size: var(--fs-xxxs);
-		color: var(--text-disabled);
+		color: var(--text-tip);
 	}
-
-	.taskStop {
-		flex-shrink: 0;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 18px;
-		height: 18px;
-		padding: 0;
-		border-radius: var(--r-sm);
-		color: var(--text-disabled);
-		opacity: 0;
-		transition: opacity var(--dur-fast), background-color var(--dur-fast), color var(--dur-fast);
-
-		.taskItem:hover & {
-			opacity: 1;
-		}
-		&:hover {
-			background-color: var(--bg-chip);
-			color: var(--danger);
-		}
-	}
-
 	/* ---- 终端详情弹窗 ---- */
-
 	.detailMask {
 		position: fixed;
 		inset: 0;
@@ -248,7 +220,6 @@
 		background-color: color-mix(in srgb, #000 55%, transparent);
 		backdrop-filter: blur(2px);
 	}
-
 	.detailPanel {
 		width: min(760px, 82vw);
 		height: min(560px, 74vh);
@@ -260,7 +231,6 @@
 		box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
 		overflow: hidden;
 	}
-
 	.detailHeader {
 		display: flex;
 		align-items: center;
@@ -269,17 +239,6 @@
 		border-bottom: 1px solid var(--border);
 		flex-shrink: 0;
 	}
-
-	.detailDot {
-		width: 7px;
-		height: 7px;
-		border-radius: var(--r-full);
-		background-color: var(--text-disabled);
-		&[data-status='running'] { background-color: var(--accent); }
-		&[data-status='completed'] { background-color: var(--success); }
-		&[data-status='failed'] { background-color: var(--danger); }
-	}
-
 	.detailTitle {
 		font-size: var(--fs-s);
 		color: var(--text-primary);
@@ -288,13 +247,11 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-
 	.detailId {
 		font-family: var(--font-mono);
 		font-size: var(--fs-xxxs);
 		color: var(--text-disabled);
 	}
-
 	.detailButton {
 		font-size: var(--fs-xs);
 		padding: 3px 10px;
@@ -306,7 +263,6 @@
 			color: var(--danger);
 		}
 	}
-
 	.detailClose {
 		width: 22px;
 		height: 22px;
@@ -318,7 +274,6 @@
 			color: var(--text-primary);
 		}
 	}
-
 	.detailSub {
 		display: flex;
 		align-items: center;
@@ -327,7 +282,6 @@
 		border-bottom: 1px solid var(--border);
 		flex-shrink: 0;
 	}
-
 	.detailOutput {
 		flex: 1;
 		min-height: 0;
@@ -344,7 +298,6 @@
 	}
 }
 
-@keyframes taskPulse {
-	0%, 100% { opacity: 1; }
-	50% { opacity: 0.45; }
+@keyframes todoSpin {
+	to { transform: rotate(360deg); }
 }

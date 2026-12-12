@@ -367,6 +367,12 @@ const handleStreamEvent = (conversationId: string, event: AgentStreamEvent) => {
 		void endRun(conversationId);
 		return;
 	}
+	// 待办清单只由 todo_list_write 改，工具结果里自带改后的全文，此处用户更新侧边栏。
+	// ⛔ 只在 done 时 refreshTodoList 不够 —— 流式期间清单一直停在旧内容，run 若挂起等用户 / 没走到 done，就只剩刷新页面重新加载 ctx 才能看到新清单。
+	if (event.type === 'tool_end' && event.toolName === 'todo_list_write') {
+		const next = event.result.structured?.todoList;
+		if (typeof next === 'string') todoListActions.set(conversationId, next);
+	}
 	// ⚠️ runStatus 是 per-conversation 的：这里刷新的是 `conversationId` 自己那份，
 	//   不是「当前查看的会话」——所以切到 B 之后 A 的事件只会让 A 的状态保持新鲜，
 	//   不会把 B 的运行态冲掉（旧实现的 setIsGenerating 是组件本地状态，会串场）。

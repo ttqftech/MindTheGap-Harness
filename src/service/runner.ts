@@ -33,6 +33,7 @@ import { applyModeVars, resolveModeVars, type ModeParamSelections } from '../sha
 import { normalizeSafety } from './safety';
 import { executeTool, getBuiltinToolNames, getToolsForAgentInstance, toLlmTools, type AgentTool, type ToolContext, type ToolLlmRequest, type ToolLlmResult, type TodoListWriteArgs } from './tools';
 import * as background from './background';
+import { parseTodoList, renderTodoList } from '../shared/todoList';
 
 const uid = () => Math.random().toString(36).slice(2, 12);
 const now = () => Date.now();
@@ -305,23 +306,6 @@ function buildUsageEntry(result: { usage: TokenUsage; logId: string; seq: number
 		durationMs: result.durationMs,
 		firstChunkMs: result.firstChunkMs,
 	};
-}
-
-/** 待办清单：文本 ↔ 结构化条目 */
-function parseTodoList(text: string): { done: boolean; item: string }[] {
-	return (text ?? '')
-		.split('\n')
-		.map((line) => line.trim())
-		.filter((line) => /^-\s*\[[ xX]\]/.test(line))
-		.map((line) => ({
-			done: /^-\s*\[[xX]\]/.test(line),
-			item: line.replace(/^-\s*\[[ xX]\]\s*/, '').trim(),
-		}));
-}
-
-function renderTodoList(items: { done: boolean; item: string }[]): string {
-	if (items.length === 0) return '';
-	return `# 待办清单\n${items.map((i) => `- [${i.done ? 'x' : ' '}] ${i.item}`).join('\n')}`;
 }
 
 /**
@@ -1445,25 +1429,32 @@ export class AgentRunner {
 
 	// #region 待办清单
 
+	/** 产出改后的清单全文；`subject` / `description` 不传或留空就保持原值，update 同样能改它们。 */
 	private applyTodoListOp(op: TodoListWriteArgs): string {
 		const items = parseTodoList(this.ctx.todoList);
 		switch (op.op) {
-			case 'add':
-				if (op.item?.trim()) items.push({ done: false, item: op.item.trim() });
-				break;
-			case 'update':
-				if (op.index !== undefined && items[op.index]) {
-					if (op.item !== undefined) items[op.index].item = op.item;
-					if (op.done !== undefined) items[op.index].done = op.done;
+			case 'add': {
+				const subject = op.subject?.trim();
+				if (subject) {
+					items.push({
+						status: op.status ?? 'pending',
+						subject,
+						description: op.description?.trim() ?? '',
+					});
 				}
 				break;
-			case 'remove':
-				if (op.index !== undefined) items.splice(op.index, 1);
+			}
+			case 'update': {
+				const item = op.index === undefined ? undefined : items[op.index];
+				if (item) {
+					const subject = op.subject?.trim();
+					const description = op.description?.trim();
+					if (subject) item.subject = subject;
+					if (description) item.description = description;
+					if (op.status !== undefined) item.status = op.status;
+				}
 				break;
-			case 'replace':
-				this.ctx.todoList = op.list ?? '';
-				this.ctx.updatedAt = now();
-				return this.ctx.todoList;
+			}
 		}
 		this.ctx.todoList = renderTodoList(items);
 		this.ctx.updatedAt = now();

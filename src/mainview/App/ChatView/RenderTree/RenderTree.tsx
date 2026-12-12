@@ -10,7 +10,7 @@ import AskUserCard from '@mainview/App/ChatView/AskUserCard/AskUserCard';
 import MarkdownText from './MarkdownText';
 import { copyText, showRequestDetailMsgbox } from './requestDetail';
 import type { OpenState } from './openState';
-import Collapsible from './Collapsible';
+import Collapsible from '@mainview/components/Collapsible';
 import {
 	ReflectionIcon, McpIcon,
 	TOOL_ARGS_LIMIT, TOOL_OUTPUT_LIMIT, PURPOSE_LABEL, STATUS_LABEL,

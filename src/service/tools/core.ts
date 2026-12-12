@@ -55,7 +55,7 @@ export interface ToolContext {
 	discussionJoin: (targetConversationId: string) => Promise<ToolResult>;
 	discussionLeave: () => Promise<ToolResult>;
 	readTodoList: () => string;
-	writeTodoList: (op: { op: 'add' | 'update' | 'remove' | 'replace'; item?: string; index?: number; done?: boolean; list?: string }) => string;
+	writeTodoList: (op: { op: 'add' | 'update'; subject?: string; description?: string; index?: number; status?: 'pending' | 'doing' | 'completed' | 'failed' }) => string;
 	/**
 	 * 工具内部发起一次**独立 LLM 请求**的能力（如 web_search 的候选相关性打分）。
 	 * 会照常写 requestLog（purpose=web_rank），所以这部分花费在账本里看得到。

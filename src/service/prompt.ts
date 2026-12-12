@@ -292,7 +292,7 @@ const TOOL_USAGE: Record<string, string> = {
 	web_search: '多引擎网络搜索：合并各引擎候选 → 独立模型按相关性打分 → 直接返回最相关页面的正文',
 	web_fetch: '抓取一个 URL 的正文（先 HTTP 直取，页面是 JS 空壳时自动改用无头浏览器渲染）',
 	todo_list_read: '读取当前待办清单',
-	todo_list_write: '增删改待办清单',
+	todo_list_write: '添加与更新待办清单',
 	background_start: '在后台启动一条常驻 shell 命令（dev server / watch / 长跑服务），立刻返回任务 id',
 	background_output: '读取某个后台任务的终端输出（默认只给增量，full=true 给全文）',
 	background_wait: '等一个后台任务结束并取走它的输出（相当于把它当普通 shell 用）',

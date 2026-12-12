@@ -1,0 +1,17 @@
+/**
+ * 公用折叠块的高度动画 —— 只负责 0fr ↔ 1fr 与裁剪。
+ * 头部 / 内容 / 区块的样式由调用方给；要额外约束高度或布局，用 Collapsible 的
+ * `collapsibleClass` / `clipClass` 追加类名，别改这里的全局规则。
+ */
+
+.collapsible {
+	display: grid;
+	grid-template-rows: 0fr;
+	transition: grid-template-rows var(--dur) var(--ease);
+	&[data-open] { grid-template-rows: 1fr; }
+}
+/* 裁剪层不能带 padding：折叠时 padding 撑不到 0，会留一条空边 */
+.clip {
+	overflow: hidden;
+	min-height: 0;
+}
