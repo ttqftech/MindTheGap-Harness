@@ -13,10 +13,10 @@
 
 import { createEffect, createMemo, createSignal, For, Show, onCleanup } from 'solid-js';
 import { FFBoxPopup, type MenuItem } from 'ffbox-ui';
-import type { Folder, ImageQuality, LlmAttachmentRef, MediaPrepareRequest, ModelConfig, ModeParamControl, ParamValue, VideoCodec, VideoQuality } from '@shared/agent';
+import type { Folder, ImageQuality, LlmAttachmentRef, MediaPrepareRequest, ModelConfig, ModelRef, ModeParamControl, ParamValue, VideoCodec, VideoQuality } from '@shared/agent';
 import { DEFAULT_THINKING_PARAM, DRAFT_MEDIA_CONVERSATION_ID, MEDIA_MAX_BYTES } from '@shared/agent';
 import { findOption, resolveModeParams, sameParamValue } from '@shared/modeParams';
-import { state as appState, actions, getActiveConversation, getProviderById, loadConversationCtx, refreshConversationMeta, getOverlay, getRunError, getStreamTick, resolveConversationCtx } from '@mainview/stores';
+import { state as appState, actions, getActiveConversation, getProviderById, loadConversationCtx, refreshConversationMeta, getOverlay, getRunError, getStreamTick, resolveConversationCtx, type UIConversation } from '@mainview/stores';
 import { diffRenderTree, foldCtxToRenderTree, mergeOverlayCtx } from '@mainview/logic/projection';
 import type { RenderAgentNode } from '@mainview/logic/projection';
 import { collectContextUsage, rootUsageOf, type ContextUsageRow } from '@mainview/logic/contextUsage';
@@ -129,6 +129,81 @@ export default function ChatView() {
 		}
 		return isAlive(conv);
 	});
+
+	// #region 讨论组主会话的配置聚合
+
+	const MIXED_LABEL = '已使用混合设置';
+
+	/** 一组值里挑出「全组一致」的那一个；不一致 / 组里没有成员 = mixed */
+	function uniformOf<T>(values: T[], equal: (a: T, b: T) => boolean = (a, b) => a === b): { mixed: boolean; value?: T } {
+		if (values.length === 0) return { mixed: true };
+		const first = values[0];
+		return values.every((v) => equal(v, first)) ? { mixed: false, value: first } : { mixed: true };
+	}
+	const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+	/** 组内成员（只在查看主会话时非空）；老会话没有 chatConfig，用全局默认模板兜底 */
+	const groupMembers = createMemo<UIConversation[]>(() => {
+		const conv = getActiveConversation();
+		if (!conv?.groupId || conv.groupRole !== 'main') return [];
+		return appState.conversations.filter((c) => c.groupId === conv.groupId && c.groupRole === 'member');
+	});
+	const memberConfigOf = (c: UIConversation) => c.chatConfig ?? appState.chatDefaults;
+	const memberModeIdOf = (c: UIConversation) => c.modeId ?? memberConfigOf(c).modeId;
+
+	/**
+	 * 主会话 chip 显示的是**全部成员**的配置，不是主会话自己的（它不存这些值）。
+	 * 每一项单独判一致：模式相同但强度不同，只有强度那一颗 chip 显示混合。
+	 */
+	const groupConfig = createMemo(() => {
+		const members = groupMembers();
+		return {
+			modeId: uniformOf(members.map(memberModeIdOf)),
+			standardModel: uniformOf(members.map((c) => memberConfigOf(c).standardModel), sameJson),
+			thinkingLevels: uniformOf(members.map((c) => memberConfigOf(c).thinkingLevels), sameJson),
+			modeParams: uniformOf(members.map((c) => memberConfigOf(c).modeParams?.[memberModeIdOf(c)] ?? {}), sameJson),
+			safety: uniformOf(members.map((c) => memberConfigOf(c).safety)),
+			folderId: uniformOf(members.map((c) => c.folderId)),
+		};
+	});
+
+	/** 当前 chip 代表的模式：主会话取全组一致值，混合时为空（参数控件因此不渲染） */
+	const effectiveModeId = () => isGroupMain()
+		? (groupConfig().modeId.value ?? '')
+		: appState.chatConfig.modeId;
+
+	/**
+	 * 配置 chip 的禁用判据：组内一律看主会话的 coordinator。
+	 * ⚠️ 不能用 isGenerating() —— 它只看当前查看的那个会话，成员会话轮空时是 false。
+	 */
+	const configLocked = createMemo(() => {
+		const conv = getActiveConversation();
+		if (!conv?.groupId) return isGenerating();
+		return appState.conversations.some((c) => c.groupId === conv.groupId && c.groupRole === 'main'
+			&& (c.runStatus === 'running' || c.runStatus === 'waiting'));
+	});
+
+	/** 组自己的最大轮数：老组没存 = 后端兜底 8。它是组级调度参数，不属于任何会话，也不判混合 */
+	const groupMaxRounds = () => appState.groups.find((g) => g.id === getActiveConversation()?.groupId)?.maxRounds ?? 8;
+	const maxRoundsMenu = createMemo<MenuItem[]>(() => {
+		const current = groupMaxRounds();
+		const rounds = [...new Set([2, 4, 8, 12, 16, 20, 50, current])].sort((a, b) => a - b);
+		return rounds.map((value) => ({
+			type: 'radio' as const,
+			value: String(value),
+			label: `${value} 圈`,
+			checked: value === current,
+		}));
+	});
+	const applyMaxRounds = (value: string) => {
+		const groupId = getActiveConversation()?.groupId;
+		const rounds = Number(value);
+		if (configLocked() || !groupId || !Number.isFinite(rounds)) return;
+		void actions.updateGroupConfig(groupId, { maxRounds: rounds });
+	};
+
+	// #endregion
+
 	/** 输入框占位符当前展示的名言（随机起步，30s 换一条；具体逻辑与词表见 placeholderQuote.ts） */
 	const placeholderQuote = createPlaceholderQuote();
 	/** 本轮 run 的即时错误（按会话隔离在全局 store，重拉 ctx 后由实例的 interruptReason 接管显示） */
@@ -228,16 +303,25 @@ export default function ChatView() {
 
 	// #region 显示文本
 
-	/** 当前选中的 provider + model（找不到 = null） */
-	const currentModelEntry = () => {
-		const ref = appState.chatConfig.standardModel;
+	/** 按模型引用找 provider + model（找不到 = null） */
+	const modelEntryOf = (ref: ModelRef | null) => {
 		if (!ref) return null;
 		const provider = getProviderById(ref.providerId);
 		const model = provider?.models.find((m) => m.id === ref.modelId);
 		return provider && model ? { provider, model } : null;
 	};
 
+	const currentModelEntry = () => modelEntryOf(appState.chatConfig.standardModel);
+
 	const currentModelDisplay = () => {
+		if (isGroupMain()) {
+			const picked = groupConfig().standardModel;
+			if (picked.mixed) return MIXED_LABEL;
+			const entry = modelEntryOf(picked.value ?? null);
+			if (!entry) return '未选择模型';
+			const level = (groupConfig().thinkingLevels.value ?? {})[`${entry.provider.id}/${entry.model.id}`];
+			return `${entry.provider.name} / ${entry.model.displayName}${level ? ` · ${level}` : ''}`;
+		}
 		const entry = currentModelEntry();
 		if (!entry) return '未选择模型';
 		const level = thinkingLevelOf(entry.provider.id, entry.model.id);
@@ -261,11 +345,19 @@ export default function ChatView() {
 	 */
 	const activeFolder = (): Folder | null => {
 		const conv = getActiveConversation();
+		if (isGroupMain()) {
+			const picked = groupConfig().folderId;
+			if (picked.mixed || picked.value === undefined) return null;
+			return appState.folders.find((f) => f.id === picked.value) ?? null;
+		}
 		if (conv) return appState.folders.find((f) => f.id === conv.folderId) ?? null;
 		return appState.draftFolder ?? appState.folders.find((f) => f.id === 'local') ?? null;
 	};
 
-	const currentFolderDisplay = () => folderLabel(activeFolder() ?? { id: 'local', isLocal: true });
+	const currentFolderDisplay = () => {
+		if (isGroupMain() && groupConfig().folderId.mixed) return MIXED_LABEL;
+		return folderLabel(activeFolder() ?? { id: 'local', isLocal: true });
+	};
 
 	const conversationTitle = () => getActiveConversation()?.title || '新会话';
 
@@ -381,7 +473,7 @@ export default function ChatView() {
 		actions.setDraftFolder(appState.folders.find((f) => f.id === folder.id) ?? { id: folder.id, path: folder.path });
 	};
 	const onFolderChange = (value: string) => {
-		if (isGenerating()) return;	// 运行期间不让改工作目录（下一轮才生效的那类改动统一锁住）
+		if (configLocked()) return;	// 组在跑时所有配置都锁住（含在成员会话里查看的情况）
 		if (value === '__new__') {
 			void (async () => {
 				try {
@@ -419,26 +511,26 @@ export default function ChatView() {
 			type: 'radio' as const,
 			value: m.id,
 			label: `${m.ui?.icon ?? ''} ${m.name}`.trim(),
-			checked: appState.chatConfig.modeId === m.id,
+			checked: effectiveModeId() === m.id,
 		})),
 	);
 	const currentModeLabel = () => {
-		const mode = appState.modes.find((m) => m.id === appState.chatConfig.modeId);
+		if (isGroupMain() && groupConfig().modeId.mixed) return MIXED_LABEL;
+		const mode = appState.modes.find((m) => m.id === effectiveModeId());
 		return mode ? mode.name : '默认';
-		// return mode ? `${mode.ui?.icon ?? ''} ${mode.name}`.trim() : '🤖 默认';
 	};
 	const applyMode = (value: string) => {
-		if (isGenerating()) return;	// 运行期间禁止改模式
-		// setChatMode 会把整份 chatConfig（含 modeId）写回当前会话，不用再单独 PUT meta
+		if (configLocked()) return;	// 组在跑时禁止改配置
+		// 普通会话写回自己；组内主会话由 store 批量下发到每个成员会话
 		actions.setChatMode(value);
 	};
 
 	/** 当前模型配置的思考强度档位（缺省 = 默认 / 不传参数） */
 	const thinkingLevelOf = (providerId: string, modelId: string): string =>
-		appState.chatConfig.thinkingLevels[`${providerId}/${modelId}`] ?? '';
+		(isGroupMain() ? (groupConfig().thinkingLevels.value ?? {}) : appState.chatConfig.thinkingLevels)[`${providerId}/${modelId}`] ?? '';
 
 	const modelMenu = createMemo<MenuItem[]>(() => {
-		const current = appState.chatConfig.standardModel;
+		const current = isGroupMain() ? (groupConfig().standardModel.value ?? null) : appState.chatConfig.standardModel;
 		if (appState.providers.length === 0) {
 			return [{ type: 'normal', value: '__none__', label: '还没有配置模型，去设置里添加吧', disabled: true }];
 		}
@@ -483,7 +575,7 @@ export default function ChatView() {
 		}));
 	});
 	const applyModel = (value: string) => {
-		if (isGenerating()) return;	// 运行期间禁止改运行语义（同「回复过程中不能点发送」）
+		if (configLocked()) return;	// 组在跑时禁止改运行语义
 		if (typeof value !== 'string') return;
 		// 第三级菜单的 value 形如 `provider/model|档位`；没有 `|` = 该模型没有强度档位
 		const bar = value.indexOf('|');
@@ -501,8 +593,8 @@ export default function ChatView() {
 
 	// #region 模式参数（mode.json 的 form → 输入框下方的动态控件）
 
-	/** 当前模式的表单定义（`form`）与默认变量表（`params`），都来自 mode.json */
-	const currentMode = () => appState.modes.find((m) => m.id === appState.chatConfig.modeId);
+	/** 当前模式的表单定义（`form`）与默认变量表（`params`），都来自 mode.json；组内模式混合时为空 ⇒ 参数控件不渲染 */
+	const currentMode = () => appState.modes.find((m) => m.id === effectiveModeId());
 	/** 真要渲染的控件：`hidden` 的只当变量用，不出现在界面上 */
 	const paramControls = createMemo(() => (currentMode()?.form ?? []).filter((c) => !c.hidden && c.options.length > 0));
 	/**
@@ -512,11 +604,29 @@ export default function ChatView() {
 	 * `params` / 第一个选项），按 `form` 顺序写进变量表；存的值可以**不在选项里**（来自另一档的联动）。
 	 * 选中那档承诺的变量如果和最终表对不上，`overridden` 为真，界面上打 `*`（只影响显示）。
 	 */
-	const paramState = createMemo(() => resolveModeParams(currentMode() ?? {}, appState.chatConfig.modeParams[appState.chatConfig.modeId] ?? {}));
+	const paramState = createMemo(() => resolveModeParams(currentMode() ?? {}, appState.chatConfig.modeParams[effectiveModeId()] ?? {}));
 	const paramVars = () => paramState().vars;
+
+	/** 参数控件按 key 单独判一致/混合：模式相同也可能只有强度不同 */
+	const groupParamOf = (control: ModeParamControl): { mixed: boolean; value?: ParamValue } => {
+		const mode = currentMode();
+		if (!mode) return { mixed: true };
+		return uniformOf(groupMembers().map((c) => {
+			const cfg = memberConfigOf(c);
+			return resolveModeParams(mode, cfg.modeParams?.[memberModeIdOf(c)] ?? {}).vars[control.key];
+		}), sameJson);
+	};
 
 	/** 控件当前值的显示文本：能对上选项就用它的 label（值可能来自别的参数，不一定是用户点过的那项） */
 	const paramLabel = (control: ModeParamControl): string => {
+		if (isGroupMain()) {
+			const picked = groupParamOf(control);
+			if (picked.mixed) return MIXED_LABEL;
+			const option = findOption(control, picked.value);
+			if (option) return option.label;
+			if (picked.value === undefined) return '—';
+			return typeof picked.value === 'string' ? picked.value : JSON.stringify(picked.value);
+		}
 		const option = findOption(control, paramVars()[control.key]);
 		if (option) return option.label;
 		const raw = paramVars()[control.key];
@@ -524,11 +634,13 @@ export default function ChatView() {
 		return typeof raw === 'string' ? raw : JSON.stringify(raw);
 	};
 
-	/** 这一项选中的那档被后面的参数改过没 */
-	const isOverridden = (control: ModeParamControl): boolean => paramState().byKey[control.key]?.overridden ?? false;
+	/** 这一项选中的那档被后面的参数改过没（组内聚合值不判这个） */
+	const isOverridden = (control: ModeParamControl): boolean =>
+		isGroupMain() ? false : (paramState().byKey[control.key]?.overridden ?? false);
 
 	const openParamMenu = (control: ModeParamControl, el: HTMLElement) => {
-		const current = paramVars()[control.key];
+		if (configLocked()) return;
+		const current = isGroupMain() ? groupParamOf(control).value : paramVars()[control.key];
 		const menu: MenuItem[] = control.options.map((opt, index) => ({
 			type: 'radio' as const,
 			value: String(index),
@@ -538,19 +650,26 @@ export default function ChatView() {
 		}));
 		openChipMenu(menu, (picked) => {
 			const opt = control.options[Number(picked)];
-			if (opt) actions.setModeParam(appState.chatConfig.modeId, control.key, opt.value);
+			if (opt) actions.setModeParam(effectiveModeId(), control.key, opt.value);
 		}, el);
 	};
 
 	/** 本轮 run 带给后端的参数：只发**用户显式选过**的，其余由后端按 mode.json 的默认值算 */
-	const runParams = (): Record<string, ParamValue> => appState.chatConfig.modeParams[appState.chatConfig.modeId] ?? {};
+	const runParams = (): Record<string, ParamValue> => appState.chatConfig.modeParams[effectiveModeId()] ?? {};
 
 	// #endregion
 
 	// #region 工具安全性（全局开关，不属于任何模式）
 
+	const effectiveSafety = () => isGroupMain()
+		? (groupConfig().safety.value ?? appState.chatConfig.safety)
+		: appState.chatConfig.safety;
+
 	/** 当前档位的显示名 */
-	const safetyLabel = () => agentBridge.SAFETY_OPTIONS.find((o) => o.value === appState.chatConfig.safety)?.label ?? appState.chatConfig.safety;
+	const safetyLabel = () => {
+		if (isGroupMain() && groupConfig().safety.mixed) return MIXED_LABEL;
+		return agentBridge.SAFETY_OPTIONS.find((o) => o.value === effectiveSafety())?.label ?? effectiveSafety();
+	};
 
 	/** 档位菜单：全局一份，与模式无关；改完对**之后**的 run 生效 */
 	const safetyMenu = createMemo<MenuItem[]>(() =>
@@ -559,13 +678,13 @@ export default function ChatView() {
 			value: o.value,
 			label: o.label,
 			tooltip: o.description,
-			checked: appState.chatConfig.safety === o.value,
+			checked: !isGroupMain() || !groupConfig().safety.mixed ? effectiveSafety() === o.value : false,
 		})),
 	);
 
 	const applySafety = (value: string) => {
-		if (value === appState.chatConfig.safety) return;
-		// 会话级配置直接写回该会话的 ctx.json，不再走全局 settings 的 PUT（也就没有失败回滚）
+		if (configLocked() || value === effectiveSafety()) return;
+		// 普通会话写回自己；组内主会话由 store 批量下发到每个成员会话
 		void actions.setSafety(value as agentBridge.ToolSafety);
 	};
 
@@ -665,9 +784,10 @@ export default function ChatView() {
 		const accepted = files.filter((file) => {
 			const kind = mediaKindOf(file.type, file.name);
 			if (!kind) return false;
-			if (kind === 'image' && !currentModelSupportsImage()) { blocked = 'image'; return false; }
-			if (kind === 'video' && !currentModelSupportsVideo()) { blocked = 'video'; return false; }
-			if (kind === 'audio' && !currentModelSupportsAudio()) { blocked = 'audio'; return false; }
+			// 组内主会话没有自己的模型：附件按各成员自己的 supports* 过滤，这里不按主会话兜底值误挡
+			if (!isGroupMain() && kind === 'image' && !currentModelSupportsImage()) { blocked = 'image'; return false; }
+			if (!isGroupMain() && kind === 'video' && !currentModelSupportsVideo()) { blocked = 'video'; return false; }
+			if (!isGroupMain() && kind === 'audio' && !currentModelSupportsAudio()) { blocked = 'audio'; return false; }
 			// ⭐ 先在这里挡掉：否则会白算一遍指纹、白传一遍字节，最后由 Service 在收字节时拒收
 			if (file.size > MEDIA_MAX_BYTES[kind]) {
 				oversize.push({ name: file.name, kind, size: file.size });
@@ -824,25 +944,29 @@ export default function ChatView() {
 
 		// mock 开着时就算没配 provider 也能跑（后端会把请求转给内置 mock）
 		const modelConfig = buildModelConfig() ?? (appState.mock.enabled ? MOCK_PLACEHOLDER_MODEL : null);
-		if (!modelConfig) {
-			void alertMsgbox('未配置模型', '请先在「设置 → 模型」里配置模型提供商与模型，然后再发起任务。');
-			return;
-		}
-		if (hasImages && !modelConfig.supportsImage) {
-			void alertMsgbox('当前模型不支持图片输入', '请到「设置 → 模型」为该模型打开「支持图片输入」，或切换到支持视觉的模型。');
-			return;
-		}
-		if (hasVideos && !currentModelSupportsVideo()) {
-			void alertMsgbox('当前模型不支持视频输入', '视频以转码后的 mp4 本体发给模型，请到「设置 → 模型」为该模型打开「支持视频输入」并选择编码。');
-			return;
-		}
-		if (hasAudios && !currentModelSupportsAudio()) {
-			void alertMsgbox('当前模型不支持音频输入', '请到「设置 → 模型」为该模型打开「支持音频输入」并选择音频接口。');
-			return;
-		}
-		if (appState.modes.length === 0) {
-			void alertMsgbox('没有可用模式', '插件里没有加载到任何模式，请到「设置 → 插件 / 模式」检查插件目录。');
-			return;
+		// ⚠️ 组内主会话不跑 LLM：模型由各成员会话自己装配，这里的能力校验既多余又会误挡附件
+		//    （组内附件按成员各自的 supports* 过滤，主会话没配模型不该拦住用户发言）。
+		if (!isGroupMain()) {
+			if (!modelConfig) {
+				void alertMsgbox('未配置模型', '请先在「设置 → 模型」里配置模型提供商与模型，然后再发起任务。');
+				return;
+			}
+			if (hasImages && !modelConfig.supportsImage) {
+				void alertMsgbox('当前模型不支持图片输入', '请到「设置 → 模型」为该模型打开「支持图片输入」，或切换到支持视觉的模型。');
+				return;
+			}
+			if (hasVideos && !currentModelSupportsVideo()) {
+				void alertMsgbox('当前模型不支持视频输入', '视频以转码后的 mp4 本体发给模型，请到「设置 → 模型」为该模型打开「支持视频输入」并选择编码。');
+				return;
+			}
+			if (hasAudios && !currentModelSupportsAudio()) {
+				void alertMsgbox('当前模型不支持音频输入', '请到「设置 → 模型」为该模型打开「支持音频输入」并选择音频接口。');
+				return;
+			}
+			if (appState.modes.length === 0) {
+				void alertMsgbox('没有可用模式', '插件里没有加载到任何模式，请到「设置 → 插件 / 模式」检查插件目录。');
+				return;
+			}
 		}
 
 		// 校验都过了才开始「真的要发」：发送按钮转 loading，期间输入区与 ➕ / 拖拽全部锁住
@@ -872,11 +996,11 @@ export default function ChatView() {
 			// 标题 / 描述汇总是一次**独立 LLM 调用**：不 await，发送流程照常起跑，拿到结果后再更新会话元信息。
 			// 失败 / 超时一律留着占位标题，绝不影响已经发出的那一轮 run；纯媒体任务没有「第一句话」，也跳过。
 			// mock 开着时后端会把请求转给内置假模型（吐不出标题），同样留占位。
-			if (isFirstMessage && text.trim() && !appState.mock.enabled) {
+			if (isFirstMessage && text.trim() && !appState.mock.enabled && !isGroupMain()) {
 				void agentBridge.summarizeConversationTitle(convId, {
 					text,
 					modeId: appState.chatConfig.modeId,
-					model: modelConfig,
+					model: modelConfig ?? undefined,
 				}).then((result) => {
 					if (!result.ok || !result.title) return;
 					// 异步回来的这段时间里用户可能已经手动改过名，别把它盖掉
@@ -914,15 +1038,18 @@ export default function ChatView() {
 			// openState.reset();
 			prevTree = null;
 			// 「发起 / 停止 / 回答」全在 runController 里，这里只负责把 UI 上的东西（输入文本、模型配置、工作目录）交给它
+			// 组内主会话走 handleGroupRun：后端只取正文 / 附件，模式 / 模型 / 参数 / chatConfig 一概不读，
+			// 所以这些字段都不下发（model 只为满足 AgentRunRequest 的形状留一个占位）。
+			const groupMain = isGroupMain();
 			void startRun({
 				conversationId: convId,
 				userMessage: text,
-				modeId: appState.chatConfig.modeId,
-				runningDir,
-				model: modelConfig,
+				modeId: groupMain ? '' : appState.chatConfig.modeId,
+				runningDir: groupMain ? undefined : runningDir,
+				model: groupMain ? MOCK_PLACEHOLDER_MODEL : modelConfig!,
 				attachments: attachmentRefs,
-				params: runParams(),
-				chatConfig: appState.chatConfig,	// 本轮生效的聊天配置随 run 一起提交，后端固化进该会话的 ctx.json
+				params: groupMain ? undefined : runParams(),
+				chatConfig: groupMain ? undefined : appState.chatConfig,	// 本轮生效的聊天配置随 run 一起提交，后端固化进该会话的 ctx.json
 			});
 		} finally {
 			setSending(false);
@@ -1173,7 +1300,7 @@ export default function ChatView() {
 							<button
 								class={styles.toolButton}
 								title="运行文件夹（决定 Agent 的工作目录）"
-								disabled={isGenerating()}
+								disabled={configLocked()}
 								onclick={(e) => openChipMenu(folderMenu(), onFolderChange, e.currentTarget)}
 							>
 								<FolderChipIcon />
@@ -1184,7 +1311,7 @@ export default function ChatView() {
 							<button
 								class={styles.toolButton}
 								title="运行模式"
-								disabled={isGenerating()}
+								disabled={configLocked()}
 								onclick={(e) => openChipMenu(modeMenu(), applyMode, e.currentTarget)}
 							>
 								<span class={styles['ctx-chip-text']}>{currentModeLabel()}</span>
@@ -1194,7 +1321,7 @@ export default function ChatView() {
 							<button
 								class={styles.toolButton}
 								title="选择模型"
-								disabled={isGenerating()}
+								disabled={configLocked()}
 								onclick={(e) => openChipMenu(modelMenu(), applyModel, e.currentTarget)}
 							>
 								<span class={styles['ctx-chip-text']}>{currentModelDisplay()}</span>
@@ -1204,10 +1331,11 @@ export default function ChatView() {
 							<button
 								class={`${styles.toolButton} ${styles['safety-chip']}`}
 								classList={{
-									[styles['is-danger']]: appState.chatConfig.safety === 'off',
-									[styles['is-warn']]: appState.chatConfig.safety === 'readonly-strict' || appState.chatConfig.safety === 'readonly-smart',
+									[styles['is-danger']]: effectiveSafety() === 'off',
+									[styles['is-warn']]: effectiveSafety() === 'readonly-strict' || effectiveSafety() === 'readonly-smart',
 								}}
-								title="工具安全性：全局开关，换模式不影响它；改完对之后的运行生效"
+								disabled={configLocked()}
+								title="工具安全性：换模式不影响它；组内主会话改它会同步到每个成员，讨论在跑时不可改"
 								onclick={(e) => openChipMenu(safetyMenu(), applySafety, e.currentTarget)}
 							>
 								<span class={styles['ctx-chip-text']}>{safetyLabel()}</span>
@@ -1218,7 +1346,7 @@ export default function ChatView() {
 									<button
 										class={`${styles.toolButton} ${styles['param-chip']}`}
 										title={control.description ?? `${control.label}（覆盖变量 ${control.key}）`}
-										disabled={isGenerating()}
+										disabled={configLocked()}
 										onclick={(e) => openParamMenu(control, e.currentTarget)}
 									>
 										<span class={styles['param-chip-label']}>{control.label}</span>
@@ -1235,12 +1363,24 @@ export default function ChatView() {
 								)}
 							</For>
 
+							{/* 讨论组最大轮数：组级设置，只在主会话出现，不参与成员配置的聚合 / 混合 */}
+							<Show when={isGroupMain()}>
+								<button
+									class={styles.toolButton}
+									title="讨论组最大轮数（组级设置，讨论在跑时不可改）"
+									disabled={configLocked()}
+									onclick={(e) => openChipMenu(maxRoundsMenu(), applyMaxRounds, e.currentTarget)}
+								>
+									<span class={styles['ctx-chip-text']}>{groupMaxRounds()} 圈</span>
+								</button>
+							</Show>
+
 							{/* 内置 mock（开发用） */}
 							<button
 								class={`${styles.toolButton} ${styles['mock-chip']}`}
 								classList={{ [styles['is-on']]: appState.mock.enabled }}
 								title="内置 mock：LLM 走假模型，工具仍真实执行"
-								disabled={isGenerating()}
+								disabled={configLocked()}
 								onclick={(e) => openMockMenu(e.currentTarget)}
 							>
 								<span class={styles['ctx-chip-text']}>

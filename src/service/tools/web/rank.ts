@@ -41,8 +41,6 @@ export interface RankedItem extends RankInput {
 export interface RankLlmRequest {
 	system: string;
 	user: string;
-	/** 要求模型只输出 JSON（openai-chat 会带 response_format） */
-	json?: boolean;
 	/** 结构化输出契约（动态 schema）。支持 json_schema 的 provider 会强约束输出形状 */
 	jsonSchema?: { name: string; schema: Record<string, unknown> };
 	signal?: AbortSignal;
@@ -193,7 +191,6 @@ export async function rankCandidates(query: string, candidates: RankInput[], llm
 			// schema 是结构化输出契约（走 response_format），贴进提示词只是把同样的信息说两遍、白烧 token。
 			system: RANK_SYSTEM,
 			user: buildUserPrompt(query, candidates),
-			json: true,
 			jsonSchema: { name: schema.name, schema: schema.parameters },
 			signal,
 		});

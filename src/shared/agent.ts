@@ -1115,7 +1115,19 @@ export interface DiscussionGroup {
 	members: DiscussionGroupMember[];	// 成员会话（不含主会话）
 	createdAt: number;
 	seqMigrated?: true;	// 老组已完成 groupSeq 一次性回填（幂等标记，见 service/groupSeqMigration.ts）
+	maxRounds?: number;	// 轮转圈数上限（coordinator 的调度参数）。老组没有这个字段 = 用后端兜底值
 }
+
+/**
+ * 讨论组的批量配置：主会话的 Composer 改一项，就下发到**每一个成员会话**。
+ *
+ * 字段缺省 = 这一项不改；后端按整块覆盖，所以传 `modeParams` / `thinkingLevels` 时要给完整的一块。
+ * `folderId` 在会话 meta 上而不在 chatConfig 里，`maxRounds` 属于组对象而不是会话，两者单独列出。
+ */
+export type GroupConfigPatch = Partial<ChatConfig> & {
+	folderId?: string;
+	maxRounds?: number;
+};
 
 // #endregion
 

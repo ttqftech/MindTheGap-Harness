@@ -735,15 +735,10 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 * ⚠️ 这不是 Collapsible 的变形：Collapsible 的头部常驻，而这里展开后只留按钮，所以自己画 DOM，
 	 *    只复用 `.collapsible` / `.clip` 那套 0fr↔1fr 高度动画。
 	 */
-	const renderWorkSegment = (
-		segment: () => WorkSegment,
-		isLastTurn: () => boolean,
-		isLastSegment: () => boolean,
-		convId: () => string,
-	) => {
+	const renderWorkSegment = (segment: () => WorkSegment, convId: () => string) => {
 		const openKey = () => `segment:${segment().key}`;
-		// 默认只有全树最后一段自动展开；常量开关可以改成所有段一律折叠
-		const autoOpen = () => !AUTO_COLLAPSE_ALL_WORK_SEGMENTS && isLastTurn() && isLastSegment();
+		// 默认只有全树最后一段自动展开；isLast 由 groupTurns 标记，常量开关可以改成所有段一律折叠
+		const autoOpen = () => !AUTO_COLLAPSE_ALL_WORK_SEGMENTS && segment().isLast;
 		const isOpen = () => openState.isOpen(openKey(), autoOpen());
 		const showStat = () => segment().toolCalls > 0 || segment().llmCalls > 1;	// 有后续工作才显示 stat。否则「0 次工具调用，1 次 LLM 调用」没有意义
 		return (
@@ -765,7 +760,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 									{(block, bi) => renderBlock(
 										block,
 										true,
-										() => isLastTurn() && isLastSegment() && bi === segment().blocks.length - 1,
+										() => segment().isLast && bi === segment().blocks.length - 1,
 										convId,
 									)}
 								</Index>
@@ -773,6 +768,16 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 						</div>
 					</div>
 					<Show when={!isOpen()}>
+						{/* 当这个会话是讨论组主会话时，segment().speaker 会挂上值（在概览处挂值，而不是在工作段外面挂值，因为工作段内可以有多个 LLM 发言） */}
+						<Show when={segment().speaker}>
+							{(speaker) => (
+								<div class={styles['message-head']}>
+									<span class={styles['message-head-dot']} />
+									<span class={`${styles['message-head-label']} ${styles['is-agent']}`}>{speaker()}</span>
+									<span class={styles.speakerChip}>讨论组发言</span>
+								</div>
+							)}
+						</Show>
 						{/* 正文出现在最早、工具调用都是它之后的事，所以正文在上、概览在下且裸露渲染 */}
 						<Show when={segment().text}>
 							{(text) => <div class={styles.workText}><MarkdownText text={text()} /></div>}
@@ -803,14 +808,6 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 		const autoOpen = () => isLastTurn() && loopRunning();
 		const isOpen = () => openState.isOpen(openKey(), autoOpen());
 		const flag = () => (isOpen() ? '' : undefined);
-		/** 本回合最后一个工作段：它的默认展开、以及段内子块的「最后一组」都靠它判定 */
-		const lastSegmentKey = () => {
-			const items = group().items;
-			for (let i = items.length - 1; i >= 0; i--) {
-				if (items[i].kind === 'segment') return items[i].key;
-			}
-			return undefined;
-		};
 		/** 耗时只认后端时间戳；还在跑的最后一个回合用 clockNow() 往前走 */
 		const elapsedMs = () => Math.max(0, (isLastTurn() && loopRunning() ? clockNow() : group().lastUpdatedAt) - group().startedAt);
 		return (
@@ -857,7 +854,7 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 									<Switch>
 										<Match when={segmentItemOf(item())}>
 											{/* 一组被合并起来的 LLM 块（一段「沉默工作」） */}
-											{(segment) => renderWorkSegment(() => segment(), isLastTurn, () => item().key === lastSegmentKey(), convId)}
+											{(segment) => renderWorkSegment(() => segment(), convId)}
 										</Match>
 										<Match when={standaloneBlockOf(item())}>
 											{/* 不参与合并的单个块（错误块、组公告、孤儿子 Agent 等） */}

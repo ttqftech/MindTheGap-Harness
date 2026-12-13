@@ -8,7 +8,7 @@ import { registerTool } from './registry';
 registerTool({
 	name: 'todo_list_read',
 	access: 'read',
-	description: '读取当前待办清单全文。每行开头的 `0.` `1.` … 是下标，update 时把 `index` 直接填这个数字；状态标记 `[ ]` 待办、`[~]` 进行中、`[x]` 完成、`[!]` 失败；条目下面缩进两格的 `> ` 行是它的描述，多行描述会拆成多行续行。',
+	description: '读取当前待办清单全文。状态标记 `[ ]` 待办、`[~]` 进行中、`[x]` 完成、`[!]` 失败；条目下面缩进两格的 `> ` 行是它的描述，多行描述会拆成多行续行。',
 	parameters: { type: 'object', properties: {}, required: [] },
 	async execute(_args, ctx) {
 		const list = ctx.readTodoList();
@@ -27,8 +27,8 @@ const todoListWriteSchema = {
 		op: { type: 'string', enum: ['add', 'update'], description: '操作类型' },
 		subject: { type: 'string', description: '仅限 add 操作。简短的事项标题，如「修复登录页样式」' },
 		description: { type: 'string', description: '仅限 add 操作。简单描述任务内容，包含上下文、验收标准等，供上下文压缩后回看' },
-		index: { type: 'integer', description: '仅限 update 操作。从 0 开始的下标，就是 todo_list_read 返回的清单里每行开头的数字' },
-		status: { type: 'string', enum: ['pending', 'doing', 'completed', 'failed'], description: '仅限 update 操作' },
+		index: { type: 'integer', description: '仅限 update 操作。从 0 开始的下标' },
+		status: { type: 'string', enum: ['pending', 'doing', 'completed', 'failed'], description: 'add / update 操作均可变更状态' },
 	},
 	required: ['op'],
 } as const;
@@ -39,7 +39,7 @@ registerTool({
 	name: 'todo_list_write',
 	access: 'read',
 	description:
-		'修改待办清单。进行复杂任务前，建议使用 add 添加多条分步待办事项，并在后续工作过程中使用 update 标记进行中和完成。',
+		'修改待办清单。进行复杂任务前，建议使用 add 添加多条分步待办事项（一轮内多次调用），并在后续工作过程中使用 update 标记进行中和完成。',
 	parameters: { ...todoListWriteSchema },
 	async execute(args: TodoListWriteArgs, ctx) {
 		const result = ctx.writeTodoList({

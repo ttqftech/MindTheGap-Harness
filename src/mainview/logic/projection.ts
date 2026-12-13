@@ -157,6 +157,7 @@ export interface RenderLlmBlock extends BlockBase {
 	usages?: UsageEntry[];	// 本次调用花了多少（通常 1 条；工具内部发起的子请求会顺延挂到下一次调用上）
 	speaker?: string;	// 讨论组主会话里成员发言的补写（entry.speaker = 成员显示名）：块头部显示发言人而不是 AGENT
 	source?: GroupSpeechSource;	// 讨论组主会话：这条发言的来源会话 + 那轮账本（D2 修订后由扇出时直接落盘）
+	groupSeq?: number;	// 讨论组一次扇出（= 一位成员的一次发言）的组内序号：分组时用它把不同成员切到不同的段，不混人
 }
 
 /** 一次 LLM 请求在后端日志里的定位信息 */
@@ -447,6 +448,7 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver
 				// 讨论组主会话里镜像过来的反思：头部与请求日志寻址同样要跟着来源会话走
 				speaker: entry.speaker,
 				source: entry.source,
+				groupSeq: entry.groupSeq,
 			});
 			continue;
 		}
@@ -591,7 +593,7 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver
 
 		// 空 assistant（没正文没思考没工具调用）就不出行了，免得界面上多一个空壳
 		if (subBlocks.length === 0 && !entry.usages?.length) continue;
-		blocks.push({ type: 'llm', key: entry.id, updatedAt: entry.updatedAt, turn: curTurn(), subBlocks, usages: entry.usages, speaker: entry.speaker, source: entry.source });
+		blocks.push({ type: 'llm', key: entry.id, updatedAt: entry.updatedAt, turn: curTurn(), subBlocks, usages: entry.usages, speaker: entry.speaker, source: entry.source, groupSeq: entry.groupSeq });
 	}
 
 	// 兜底：没被任何工具调用认领的子实例（正常流程不会发生，比如结果结构化字段缺失）
@@ -692,7 +694,7 @@ function diffBlock(old: RenderBlock, nu: RenderBlock): RenderBlock {
 		case 'llm': {
 			const o = old as RenderLlmBlock;
 			const subBlocks = diffKeyedArray(o.subBlocks, nu.subBlocks, diffSubBlock, (s) => s.key);
-			if (subBlocks === o.subBlocks && o.usages === nu.usages && o.source === nu.source && o.updatedAt === nu.updatedAt && o.speaker === nu.speaker) return old;
+			if (subBlocks === o.subBlocks && o.usages === nu.usages && o.source === nu.source && o.updatedAt === nu.updatedAt && o.speaker === nu.speaker && o.groupSeq === nu.groupSeq) return old;
 			return { ...nu, subBlocks };
 		}
 		case 'error': {

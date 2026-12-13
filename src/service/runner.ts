@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import type { AgentCtx, AgentDefinition, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, AgentRunRequest, AgentStreamEvent, BackgroundTask, ChildLink, ConversationRunStatus, LlmAttachmentRef, LlmMessage, LlmPurpose, LlmTriggerReason, MediaKind, ModeDefinition, ModelConfig, ParamValue, StreamEventDraft, TokenUsage, ToolControl, ToolResult, ToolResultInfo, ToolSafety, UsageEntry } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG } from '@shared/agent';
 import { callLlm, LlmEmptyResponseError } from './llm/model';
+import { callLlmStructured } from './llm/structured';
 import { mcpManager } from './mcp/manager';
 import { getMode, isLoaded, listModes, loadAllPlugins, resolveReflectionPrompt } from './plugins/loader';
 import { conversations, ensureConversationDir, getConversationCtxById, settings, snapshot } from './storage';
@@ -306,32 +307,6 @@ function buildUsageEntry(result: { usage: TokenUsage; logId: string; seq: number
 		durationMs: result.durationMs,
 		firstChunkMs: result.firstChunkMs,
 	};
-}
-
-/**
- * 反思输出里是否含「真正要补做的事」。
- *
- * 宽松口径的反思提示词允许模型直接回「无」——那不是一个可执行的追问，若当成追问去重入，就又白烧一轮。
- *
- * ⚠️ 反过来更贵：弱模型（实测 dots3）会不按要求输出，把伪工具调用（`<dots_function_call>…`）、
- * 大段复述、或者干脆换行列的清单吐出来。这类东西一旦被当成追问，模型会照着它再跑十几轮
- * （实测一次垃圾反思让任务从 5 轮 60k 变成 16 轮 168k）。所以这里卡三道：
- * 「无」类短语 → 不是纯文本（带标签 / 伪调用 / 代码围栏）→ 长度与行数超标。
- * 判不定的一律**不重入**：漏一次自查只是少一道保险，误判一次是几十万 token。
- */
-function reflectionActionable(text: string): boolean {
-	const t = text.trim();
-	if (!t) return false;
-	if (t.length <= 12 && /^(无|没有|无需|无需要|无需追问|无追问|none|n\/?a|nothing)/i.test(t)) return false;
-	// 不是「一句话追问」的形状：带尖括号标签、伪工具调用、代码围栏、markdown 列表
-	if (/<[a-zA-Z_/][^>]*>/.test(t)) return false;
-	if (/```/.test(t)) return false;
-	if (/^\s*[-*+]\s/m.test(t)) return false;
-	if (/\b(invoke|function_call|tool_call|tool_use)\b/i.test(t)) return false;
-	// 追问被限定在一句话、80 字以内；超了基本是在复述或写清单
-	if (t.length > 120) return false;
-	if (t.split('\n').length > 3) return false;
-	return true;
 }
 
 // #endregion
@@ -1169,14 +1144,6 @@ export class AgentRunner {
 		];
 		const signal = req.signal ?? this.abortController.signal;
 
-		// 优先给「动态 schema」；没有 schema 时退到 json_object。
-		// 二者都只是「约束模型输出形状」的请求，不支持它们的 provider 会 400，走下面的重试。
-		const responseFormat = req.jsonSchema
-			? { type: 'json_schema', json_schema: { name: req.jsonSchema.name, schema: req.jsonSchema.schema, strict: true } }
-			: req.json
-				? { type: 'json_object' }
-				: undefined;
-
 		// 失败也把 logId 带回去：审核请求挂掉时那一条日志才是排查依据
 		const fail = (err: unknown): ToolLlmResult => ({
 			ok: false,
@@ -1185,35 +1152,18 @@ export class AgentRunner {
 			logId: (err as { logId?: string })?.logId,
 		});
 
-		if (!responseFormat) {
-			try {
-				const result = await callLlmWithRetry({ config: this.model, messages, tools: [], signal }, meta);
-				this.chargeSubLlm(instance, result, { purpose });
-				return { ok: true, text: result.text, logId: result.logId };
-			} catch (err) {
-				return fail(err);
-			}
-		}
-
+		// schema 的 wire 翻译、不支持时去掉约束重试、抠 JSON 都收在请求层；
+		// 这里只保留 runner 自己的重试与空壳检测（callLlmWithRetry 作为执行器传进去）。
 		try {
-			const result = await callLlmWithRetry({ config: this.model, messages, tools: [], signal, responseFormat }, meta);
+			const result = await callLlmStructured(
+				{ config: this.model, messages, tools: [], signal, jsonSchema: req.jsonSchema },
+				meta,
+				callLlmWithRetry,
+			);
 			this.chargeSubLlm(instance, result, { purpose });
 			return { ok: true, text: result.text, logId: result.logId };
 		} catch (err) {
-			const first = (err as Error)?.message ?? String(err);
-			// 有些 OpenAI 兼容端点不认 response_format（json_schema 尤其），会被 400 顶回来。
-			// 这类失败不该让「相关性打分」整条路作废：去掉约束字段再试一次，
-			// 形状由提示词兜住（提示词里已经写死了键名规则）。
-			if (!/response_format|json_schema|json_object|400|invalid[_ ]request/i.test(first)) {
-				return fail(err);
-			}
-			try {
-				const retry = await callLlmWithRetry({ config: this.model, messages, tools: [], signal }, meta);
-				this.chargeSubLlm(instance, retry, { purpose });
-				return { ok: true, text: retry.text, logId: retry.logId };
-			} catch (err2) {
-				return fail(err2);
-			}
+			return fail(err);
 		}
 	}
 
@@ -1614,6 +1564,31 @@ export class AgentRunner {
 
 			this.emitEvent(instance, 'reflection', { remaining: instance.reflectionsRemaining, prompt: reflection });
 
+			/**
+			 * 反思输出里是否含「真正要补做的事」。
+			 *
+			 * 宽松口径的反思提示词允许模型直接回「无」——那不是一个可执行的追问，若当成追问去重入，就又白烧一轮。
+			 *
+			 * ⚠️ 反过来更贵：弱模型（实测 dots3）会不按要求输出，把伪工具调用（`<dots_function_call>…`）、
+			 * 大段复述、或者干脆换行列的清单吐出来。这类东西一旦被当成追问，模型会照着它再跑十几轮
+			 * （实测一次垃圾反思让任务从 5 轮 60k 变成 16 轮 168k）。所以这里卡三道：
+			 * 「无」类短语 → 不是纯文本（带标签 / 伪调用 / 代码围栏）→ 长度与行数超标。
+			 * 判不定的一律**不重入**：漏一次自查只是少一道保险，误判一次是几十万 token。
+			 */
+			function reflectionActionable(text: string): boolean {
+				const t = text.trim();
+				if (!t) return false;
+				if (t.length <= 12 && /^(无|没有|无需|无需要|无需追问|无追问|none|n\/?a|nothing)/i.test(t)) return false;
+				// 不是「一句话追问」的形状：带尖括号标签、伪工具调用、代码围栏、markdown 列表
+				if (/<[a-zA-Z_/][^>]*>/.test(t)) return false;
+				if (/```/.test(t)) return false;
+				if (/^\s*[-*+]\s/m.test(t)) return false;
+				if (/\b(invoke|function_call|tool_call|tool_use)\b/i.test(t)) return false;
+				// 追问通常不长；超了很有可能是变成了回答问题而不是追问
+				if (t.length > 140) return false;
+				if (t.split('\n').length > 5) return false;
+				return true;
+			}
 			if (reflectionActionable(reflection)) {
 				instance.messages.push({
 					// ⭐ 信封是必需的：裸的一句追问放在消息末尾，模型会当成「用户又说了句话」，
@@ -1668,11 +1643,6 @@ export class AgentRunner {
 	/**
 	 * 反思轮：只看「用户最后一次提问 + 助手最后一次回复」，由独立复查员以系统身份提一句
 	 * 复查提问（或「无需提问」）。
-	 *
-	 * ⚠️ 2026-11-11 修两处（真实 requestLog 复现）：
-	 *  ① `reflection.md` 是模板，此前把**原文**直接塞进 system，`{{#if ...}}` 未渲染就进了 LLM；
-	 *  ② user 里塞了整个 Agent 初始 system（含 MCP 工具描述，几百~上千字）。复查员不需要知道
-	 *     那个 Agent 的身份设定 / 工具清单 / 工作目录，只要判断这一问一答里任务是否真完成了。
 	 */
 	private async reflect(instance: AgentInstance, summary: string, reflectionEntryId: string): Promise<{ text: string; usageEntry?: UsageEntry }> {
 		const def = this.getAgentDefinitionByInstance(instance);

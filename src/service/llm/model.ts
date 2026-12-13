@@ -70,12 +70,34 @@ export interface LlmRequest {
 	tools?: LlmTool[];
 	onChunk?: (chunk: LlmResponseChunk) => void;
 	signal?: AbortSignal;
-	/**
-	 * 要求模型输出结构化内容（目前只有 openai-chat 会落地成 response_format）。
-	 * 其他协议没有等价字段，靠提示词约束——调用方要自己做「解析失败就降级」。
-	 */
-	responseFormat?: Record<string, unknown>;
+	jsonSchema?: { name: string; schema: Record<string, unknown> };	// 结构化输出契约：不给 = 普通文本；给了就按 strict json_schema 约束，三家协议各翻成对应 wire 字段
 }
+
+// #region 结构化输出的 wire 映射
+
+/**
+ * 把「我要结构化输出」翻译成三家各自的请求字段。
+ *
+ * ⚠️ 不是同一个字段换个位置：Chat 把 schema 包在 `json_schema` 里，Responses 平铺在 `text.format`，Anthropic 用 `output_config.format` 且不收 `name` / `strict`
+ *    早先把 `responseFormat` 直接透传，另两条分支的签名里根本没这个参数，传了也静默丢弃。
+ *    不认结构化输出的兼容端点会在 HTTP 层 400，由 `llm/structured.ts` 去掉约束、靠提示词兜住。
+ */
+export function applyStructuredOutput(
+	body: Record<string, unknown>,
+	apiFormat: ModelConfig['apiFormat'],
+	schema?: LlmRequest['jsonSchema'],
+): void {
+	if (!schema) return;
+	if (apiFormat === 'openai-chat') {
+		body.response_format = { type: 'json_schema', json_schema: { name: schema.name, schema: schema.schema, strict: true } };
+	} else if (apiFormat === 'openai-responses') {
+		body.text = { format: { type: 'json_schema', name: schema.name, schema: schema.schema, strict: true } };
+	} else if (apiFormat === 'anthropic') {
+		body.output_config = { format: { type: 'json_schema', schema: schema.schema } };
+	}
+}
+
+// #endregion
 
 // #region 超时保护
 
@@ -368,7 +390,7 @@ async function streamOpenAiChat(
 	tools: LlmTool[],
 	onChunk: (chunk: LlmResponseChunk) => void,
 	signal?: AbortSignal,
-	responseFormat?: Record<string, unknown>,
+	jsonSchema?: LlmRequest['jsonSchema'],
 ): Promise<ParsedLlmResult> {
 	/**
 	 * 内部 LlmMessage → OpenAI Chat Completions wire 格式。
@@ -439,7 +461,7 @@ async function streamOpenAiChat(
 		stream_options: { include_usage: true },	// 否则流式响应里拿不到 usage
 	};
 	if (tools.length > 0) body.tools = tools;
-	if (responseFormat) body.response_format = responseFormat;
+	applyStructuredOutput(body, 'openai-chat', jsonSchema);
 	if (config.customParams) Object.assign(body, config.customParams);
 	applyThinkingParams(body, config);	// 下拉框选的强度档位，覆盖 customParams 里的静态默认
 
@@ -577,6 +599,7 @@ async function streamOpenAiResponses(
 	tools: LlmTool[],
 	onChunk: (chunk: LlmResponseChunk) => void,
 	signal?: AbortSignal,
+	jsonSchema?: LlmRequest['jsonSchema'],
 ): Promise<ParsedLlmResult> {
 	const url = genStreamUrl(config, 'responses');
 	// Responses API 需要把 system message 抽出来。
@@ -619,6 +642,7 @@ async function streamOpenAiResponses(
 	};
 	if (leadSystem) body.instructions = leadSystem.content;
 	if (tools.length > 0) body.tools = tools.map((t) => ({ type: t.type, ...t.function }));
+	applyStructuredOutput(body, 'openai-responses', jsonSchema);
 	if (config.customParams) Object.assign(body, config.customParams);
 	applyThinkingParams(body, config);
 
@@ -681,6 +705,7 @@ async function streamAnthropic(
 	tools: LlmTool[],
 	onChunk: (chunk: LlmResponseChunk) => void,
 	signal?: AbortSignal,
+	jsonSchema?: LlmRequest['jsonSchema'],
 ): Promise<ParsedLlmResult> {
 	// ⚠️ endpoint 只能是 `messages`：genStreamUrl 已经负责补 `/v1`，写成 `v1/messages` 会拼出
 	// `.../v1/v1/messages`（原来的写法就是这样，anthropic 分支其实一直没跑通过）
@@ -760,6 +785,7 @@ async function streamAnthropic(
 		}));
 		body.tool_choice = { type: 'auto' };
 	}
+	applyStructuredOutput(body, 'anthropic', jsonSchema);
 	if (config.customParams) Object.assign(body, config.customParams);
 	applyThinkingParams(body, config);
 
@@ -933,7 +959,7 @@ export function setMockResolver(fn: typeof mockResolver): void {
  * 日志写在 finally 里：成功 / 报错 / 被 abort 都会留下终态记录。
  */
 export async function callLlm(req: LlmRequest, meta: LlmCallMeta): Promise<LlmCallResult> {
-	const { config: rawConfig, messages, tools = [], onChunk = () => {}, signal, responseFormat } = req;
+	const { config: rawConfig, messages, tools = [], onChunk = () => {}, signal, jsonSchema } = req;
 
 	// 开着 mock 时把这次请求转给内置 mock：强制 openai-chat 格式 + 换 baseUrl，
 	// 并把 modelId 标成 `mock:<scenario>`，这样 requestLog 与 ctx 里的账本条目一眼能看出不是真模型。
@@ -1051,11 +1077,11 @@ export async function callLlm(req: LlmRequest, meta: LlmCallMeta): Promise<LlmCa
 		const inner = (async () => {
 			switch (config.apiFormat) {
 				case 'openai-chat':
-					return streamOpenAiChat(config, messages, tools, wrappedOnChunk, controller.signal, responseFormat);
+					return streamOpenAiChat(config, messages, tools, wrappedOnChunk, controller.signal, jsonSchema);
 				case 'openai-responses':
-					return streamOpenAiResponses(config, messages, tools, wrappedOnChunk, controller.signal);
+					return streamOpenAiResponses(config, messages, tools, wrappedOnChunk, controller.signal, jsonSchema);
 				case 'anthropic':
-					return streamAnthropic(config, messages, tools, wrappedOnChunk, controller.signal);
+					return streamAnthropic(config, messages, tools, wrappedOnChunk, controller.signal, jsonSchema);
 				default:
 					throw new Error(`config.apiFormat 不支持该值: ${config.apiFormat}`);
 			}

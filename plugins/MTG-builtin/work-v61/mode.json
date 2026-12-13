@@ -39,7 +39,6 @@
 			"todo_list_write"
 		],
 		"workMode": "直接答、直接办。能一句话说完就别展开；需要文件时只读必要的那几个，做完把结论写在回复里。不规划、不委托、不复盘。\n\n<output_rules>\n回复只写结果与必要的产物位置；不写计划、不复述题目、不写客套与总结，不列标题与编号，不写「首先 / 其次 / 另外 / 总的来说 / 我补充」这类展开词。正文控制在 3 行以内。\n</output_rules>",
-		"groupMaxRounds": 8,
 		"maxDepth": 0,
 		"totalRounds": 30,
 		"agentInstanceRounds": 16,

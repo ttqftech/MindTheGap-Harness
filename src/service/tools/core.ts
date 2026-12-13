@@ -57,19 +57,17 @@ export interface ToolContext {
 	readTodoList: () => string;
 	writeTodoList: (op: { op: 'add' | 'update'; subject?: string; description?: string; index?: number; status?: 'pending' | 'doing' | 'completed' | 'failed' }) => string;
 	/**
-	 * 工具内部发起一次**独立 LLM 请求**的能力（如 web_search 的候选相关性打分）。
-	 * 会照常写 requestLog（purpose=web_rank），所以这部分花费在账本里看得到。
+	 * 工具内部发起一次**独立 LLM 请求**的能力（web_search 的候选相关性打分、命令安全审核）。
+	 * 会照常写 requestLog（purpose 由调用方给：web_rank / safety_review），所以这部分花费在账本里看得到。
 	 * 失败不抛异常，返回 ok:false 让工具自己决定降级策略。
 	 */
 	runLlm: (req: ToolLlmRequest) => Promise<ToolLlmResult>;
 }
 
-/** 工具内部 LLM 请求（最小契约：一段 system + 一段 user，可选要求 JSON 输出） */
+/** 工具内部 LLM 请求（最小契约：一段 system + 一段 user，可选带 JSON Schema 约束） */
 export interface ToolLlmRequest {
 	system: string;
 	user: string;
-	/** 要求模型只输出 JSON（openai-chat 下会带 response_format=json_object） */
-	json?: boolean;
 	/**
 	 * 结构化输出契约（json_schema）。字段与 web/rank.ts 的 RankLlmRequest 保持一致，
 	 * 这样工具层可以直接把 rank 的请求对象透传过来（web/ 不能反向依赖 tools/，类型只能各写一份）。

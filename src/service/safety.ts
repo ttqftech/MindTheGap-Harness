@@ -149,7 +149,6 @@ export async function reviewShellCommand(command: string, ctx: ToolContext): Pro
 			'要执行的命令：',
 			command,
 		].join('\n'),
-		json: true,
 		jsonSchema: REVIEW_SCHEMA,
 		signal: ctx.signal,
 		purpose: 'safety_review',

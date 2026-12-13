@@ -13,7 +13,7 @@
 import { createStore, produce } from 'solid-js/store';
 import { localSettings, isElectrobunEnv } from '@mainview/bridges/localBridge';
 import * as agentBridge from '@mainview/bridges/agentBridge';
-import type { AgentCtx, ChatConfig, ConversationMeta, ConversationRunStatus, DiscussionGroup, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, VideoQuality } from '@shared/agent';
+import type { AgentCtx, ChatConfig, ConversationMeta, ConversationRunStatus, DiscussionGroup, GroupConfigPatch, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, VideoQuality } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { createEmptyOverlay, mergeOverlayCtx, type OverlayCtx } from '@mainview/logic/projection';
@@ -428,11 +428,42 @@ async function saveBackendSettings() {
 	else flashServiceFailed();
 }
 
+/**
+ * 主会话下发配置前，用成员当前那份补齐**整块**对象字段。
+ * ⚠️ 后端是「每个成员自己的 chatConfig + patch 整块覆盖」：直接把 setModeParam / setThinkingLevel
+ *    基于全局兜底构造的稀疏块发出去，会把成员已有的其他档位选择一并抹掉。
+ *    组里配置本来就混合时，这一块以第一个成员为基准统一，符合「改一项 = 把这一项拉齐」的语义。
+ */
+function mergeGroupConfigPatch(groupId: string, patch: Partial<ChatConfig>): Partial<ChatConfig> {
+	const members = state.conversations.filter((c) => c.groupId === groupId && c.groupRole === 'member');
+	const base = members[0]?.chatConfig ?? state.chatDefaults;
+	const next: Partial<ChatConfig> = { ...patch };
+	if (patch.modeParams) {
+		const modeId = patch.modeId ?? base.modeId;
+		next.modeParams = {
+			...base.modeParams,
+			[modeId]: { ...(base.modeParams?.[modeId] ?? {}), ...(patch.modeParams[modeId] ?? {}) },
+		};
+	}
+	// thinkingLevels 由 setThinkingLevel() 按「成员当前那份」构造好完整一块，直接透传；
+	// 这里再合并会把用户选「默认」（删掉某个 key）的操作又加回来。
+	return next;
+}
+
 /** 改当前会话的聊天配置：已有会话 PUT 回 ctx.json，空白态同时更新「新会话默认模板」 */
 function applyChatConfig(patch: Partial<ChatConfig>) {
 	setState('chatConfig', (prev) => ({ ...prev, ...patch }));
 	const conversationId = state.activeConversationId;
 	if (conversationId) {
+		const active = state.conversations.find((c) => c.id === conversationId);
+		// ⚠️ 组内主会话自己不存聊天配置：它的 Composer 是全组的控制面板，改一项就批量下发到每个成员会话。
+		//    不下发到主会话，是为了不留一份「看着生效、其实没人读」的配置。
+		if (active?.groupId && active.groupRole === 'main') {
+			void agentBridge.updateGroupConfig(active.groupId, mergeGroupConfigPatch(active.groupId, patch)).then((result) => {
+				if (result.ok) void syncConversationList();
+			});
+			return;
+		}
 		const chatConfig = cloneChatConfig(state.chatConfig);
 		// ⚠️ 就地改：换整个数组会让侧栏 `<For>` 把每一行都当成新对象重建
 		setState('conversations', produce((list) => {
@@ -785,6 +816,12 @@ export const actions = {
 		if (result.mainConversationId) setState('activeConversationId', result.mainConversationId);
 		return { ok: true, mainConversationId: result.mainConversationId };
 	},
+	/** 改组配置：成员会话参数批量下发，或改组自己的最大轮数；成功后重拉列表让 chip 聚合值刷新 */
+	async updateGroupConfig(groupId: string, patch: GroupConfigPatch): Promise<{ ok: boolean; error?: string }> {
+		const result = await agentBridge.updateGroupConfig(groupId, patch);
+		if (result.ok) await syncConversationList();
+		return result;
+	},
 	async joinGroup(groupId: string, conversationIds: string[]): Promise<{ ok: boolean; error?: string }> {
 		const result = await agentBridge.joinGroup(groupId, conversationIds);
 		if (result.ok) await syncConversationList();
@@ -865,6 +902,13 @@ export const actions = {
 		return true;
 	},
 	async setConversationFolder(id: string, folderId: string) {
+		const target = state.conversations.find((c) => c.id === id);
+		// 组内主会话的工作目录也是成员会话的属性：改它 = 批量改全组成员，主会话自己不留
+		if (target?.groupId && target.groupRole === 'main') {
+			const result = await agentBridge.updateGroupConfig(target.groupId, { folderId });
+			if (result.ok) await syncConversationList();
+			return;
+		}
 		setState(
 			'conversations',
 			produce((list) => {
@@ -1121,7 +1165,13 @@ export const actions = {
 	 */
 	setThinkingLevel(providerId: string, modelId: string, level: string | null) {
 		const key = `${providerId}/${modelId}`;
-		const thinkingLevels = { ...state.chatConfig.thinkingLevels };
+		const active = state.conversations.find((c) => c.id === state.activeConversationId);
+		// 组内主会话不存自己的配置：以成员当前那份为基准改一个 key，否则「选默认」删不掉成员已有的档位
+		const members = active?.groupId && active.groupRole === 'main'
+			? state.conversations.filter((c) => c.groupId === active.groupId && c.groupRole === 'member')
+			: [];
+		const base = members.length ? (members[0].chatConfig?.thinkingLevels ?? {}) : state.chatConfig.thinkingLevels;
+		const thinkingLevels = { ...base };
 		if (level) thinkingLevels[key] = level;
 		else delete thinkingLevels[key];
 		applyChatConfig({ thinkingLevels });

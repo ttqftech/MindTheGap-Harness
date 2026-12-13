@@ -6,7 +6,7 @@
  * 所有 Agent 相关操作（会话、设置、运行、流式）全部走此 bridge。
  */
 
-import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, DiscussionGroup, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UserConfig } from '@shared/agent';
+import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, DiscussionGroup, GroupConfigPatch, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UserConfig } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { sha256Hex } from '@shared/sha256';
 
@@ -599,6 +599,19 @@ export async function deleteGroup(groupId: string): Promise<{ ok: boolean; error
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ groupId }),
+		});
+	} catch (e) {
+		return { ok: false, error: businessError(e) };
+	}
+}
+
+/** 组配置：主会话改一项 → 后端批量写进每个成员会话（maxRounds 写进组对象） */
+export async function updateGroupConfig(groupId: string, patch: GroupConfigPatch): Promise<{ ok: boolean; error?: string }> {
+	try {
+		return await httpFetch('/api/groups/config', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ groupId, patch }),
 		});
 	} catch (e) {
 		return { ok: false, error: businessError(e) };

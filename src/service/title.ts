@@ -1,9 +1,8 @@
 /**
  * 会话标题 / 描述汇总 —— 用户发出第一句话后的一次**独立 LLM 调用**。
  *
- * ⚠️ 为什么不复用 `AgentRunner` / `toolSubLlm`：那两处都挂在某个实例上，会把这次请求混进
- *    主循环的历史、工具账本与 SSE 流；标题只是列表上的一行字，不该占一轮 agent 循环。
- * 这里直接走 `callLlm`：两条消息、零工具、`purpose='conversation_title'`，
+ * ⚠️ 为什么不复用 `AgentRunner` / `toolSubLlm`：那两处都挂在某个实例上，会把这次请求混进主循环的历史、工具账本与 SSE 流；标题只是列表上的一行字，不该占一轮 agent 循环。
+ * 这里走 `callLlmStructured`：两条消息、零工具、`purpose='conversation_title'`，带上 `TITLE_SCHEMA`让三家协议都要求 JSON；不支持的端点由请求层去掉约束重试，抠 JSON / 读 reasoning 也在那里完成。
  * 在 `requestLog.jsonl` 里单独可见，但不写进 `ctx.usages`（只有 runner 的 chargeSubLlm 才记账）。
  *
  * 提示词来源（`ModeDefinition.titlePrompt`，由 loader 逐级回退）：
@@ -14,7 +13,7 @@
 
 import type { AgentCtx, ModelConfig, ModelRef, TitleSummaryRequest, TitleSummaryResult } from '@shared/agent';
 import { logMsg } from '../shared/utils';
-import { callLlm } from './llm/model';
+import { callLlmStructured } from './llm/structured';
 import { getMode } from './plugins/loader';
 import { getConversationCtxById, settings } from './storage';
 
@@ -24,14 +23,16 @@ import { getConversationCtxById, settings } from './storage';
  * 只有在「插件目录里连一份 title.md 都没有」时才会用到。
  * 想改默认行为请改 `plugins/MTG-builtin/title.md`（改完要 POST /api/plugins/reload），别改这里。
  */
-const FALLBACK_TITLE_PROMPT = `你是会话信息生成器。用户会给你他在新会话里发出的第一句话，请据此输出这个会话的标题与描述。
+const FALLBACK_TITLE_PROMPT = `你是会话标题信息生成器。
+你将看到用户的首句以及后续发言（如果有），请思考这个会话讨论了什么主题，输出这个会话的**标题**与**描述**。
 
-只输出一个 JSON 对象，形如：{"title":"登录页按钮改圆角","description":"把登录页的按钮改成圆角，并检查改动后样式有没有跑偏。"}
-- title：8~20 字的中文短语，说清「用户要做什么」，不要写成完整句子，不要句号。
-- description：40~100 字的一句话说明，把用户要做的事、涉及的对象与关键要求讲清楚，比标题更具体，可以有句号，但不要分点、不要换行。
-- 保留关键对象（文件名 / 模块名 / 技术名 / 具体产物）；不要臆测原文里没有的需求。
-- 不要 Markdown 代码块、不要解释、不要输出 JSON 以外的任何文字。
-第一句只是寒暄或没有具体任务时，输出 {"title":"新会话","description":"用户还没有提出具体任务。"}。`;
+只输出一个 JSON 对象，如：
+{"title":"登录页按钮样式优化","description":"讨论了登录页按钮的圆角问题，并进行了各种组件的优化操作。"}
+
+要求：
+- title：7~18 中文字；简洁明了，不要写成完整句子，不要句号。
+- description：15~70 中文字的一句话说明。
+`;
 
 /**
  * 汇总不阻塞发送流程，占位标题一直在；但免费 / 思考型模型实测要 60 秒才吐正文，
@@ -43,7 +44,25 @@ const MAX_INPUT_CHARS = 4_000;
 /** 侧边栏一行放不下的字数，清洗后再截一次 */
 const MAX_TITLE_CHARS = 24;
 /** description 比 title 宽松得多：悬浮卡片能放下一两行 */
-const MAX_DESCRIPTION_CHARS = 120;
+const MAX_DESCRIPTION_CHARS = 200;
+
+/**
+ * 标题汇总的结构化输出契约，交给请求层翻译成三家的 wire 字段。
+ * ⚠️ OpenAI strict 要求所有字段进 `required` + `additionalProperties:false`，Anthropic 不收数值约束，
+ *    所以这里只用最朴素的 type / properties / required，别加 minLength / maxLength。
+ */
+const TITLE_SCHEMA = {
+	name: 'conversation_title',
+	schema: {
+		type: 'object',
+		properties: {
+			title: { type: 'string' },
+			description: { type: 'string' },
+		},
+		required: ['title', 'description'],
+		additionalProperties: false,
+	},
+};
 
 // #endregion
 
@@ -83,19 +102,6 @@ function modelFromRef(ref: ModelRef | null | undefined): ModelConfig | null {
 
 // #region 输出解析
 
-/** 从可能裹着 ```json 或前后带解释的文本里抠出第一个 JSON 对象 */
-function extractJsonObject(text: string): Record<string, unknown> | null {
-	const start = text.indexOf('{');
-	const end = text.lastIndexOf('}');
-	if (start < 0 || end <= start) return null;
-	try {
-		const parsed = JSON.parse(text.slice(start, end + 1)) as unknown;
-		return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-	} catch {
-		return null;
-	}
-}
-
 /** 通用清洗：剥代码块 / 前缀 / 引号，压成一行，按需去尾标点并限长 */
 function cleanLine(raw: string, maxChars: number, stripTailPunctuation: boolean): string {
 	let text = raw.trim();
@@ -108,9 +114,11 @@ function cleanLine(raw: string, maxChars: number, stripTailPunctuation: boolean)
 	return text;
 }
 
-/** 模型只认 JSON 契约；不守格式时退回「整段当标题、描述留空」，保证老提示词也能用 */
-function parseSummary(text: string, reasoning: string): { title: string; description: string } {
-	const parsed = extractJsonObject(text) ?? extractJsonObject(reasoning);
+/**
+ * 只做字段挑选与清洗。抠 JSON / 读 reasoning / 不支持时降级重试都在 `llm/structured.ts`，
+ * 这里拿不到对象就退回「整段当标题、描述留空」，保证老提示词也能用。
+ */
+function parseSummary(parsed: Record<string, unknown> | null, text: string): { title: string; description: string } {
 	if (parsed) {
 		const pick = (...keys: string[]) => {
 			for (const key of keys) if (typeof parsed[key] === 'string' && String(parsed[key]).trim()) return String(parsed[key]).trim();
@@ -148,7 +156,7 @@ export async function summarizeConversationTitle(conversationId: string, params:
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), TITLE_TIMEOUT_MS);
 	try {
-		const result = await callLlm(
+		const result = await callLlmStructured(
 			{
 				config: model,
 				messages: [
@@ -157,10 +165,11 @@ export async function summarizeConversationTitle(conversationId: string, params:
 				],
 				tools: [],
 				signal: controller.signal,
+				jsonSchema: TITLE_SCHEMA,
 			},
 			{ conversationId, purpose: 'conversation_title', modeId },
 		);
-		const summary = parseSummary(result.text, result.reasoningContent);
+		const summary = parseSummary(result.parsedJson, result.text);
 		if (!summary.title) return { ok: false, error: '模型没有输出可用标题' };
 		return { ok: true, ...summary };
 	} catch (e) {

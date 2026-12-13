@@ -28,10 +28,12 @@ export interface WorkSegment {
 	/** 段内第一个 llm 块的 key：正文出现导致分界移动时，旧段仍认得自己 */
 	key: string;
 	blocks: RenderLlmBlock[];
-	text?: string;	// 段内第一句正文，作概览用的一行
+	text?: string;	// 工作段内第一块正文，折叠概览里正常渲染
+	speaker?: string;	// 讨论组主会话里镜像过来的成员显示名（普通会话没有）：折叠概览要显示是谁说的
 	toolCalls: number;
 	toolFailures: number;
 	llmCalls: number;
+	isLast: boolean;	// 全树最后一个工作段：默认展开的只有它。由 groupTurns 统一标记，渲染层不再自己按 key 比
 }
 
 /** 不参与合并的块（错误 / 组公告 / 孤儿子 Agent）：按原顺序原样渲染 */
@@ -55,14 +57,11 @@ export interface TurnGroup {
 	key: string;
 	user?: RenderUserBlock;
 	items: TurnItem[];
-	/** 最终回复：本回合最后一句正文（折叠后唯一保留的正文） */
-	finalText?: string;
-	/** 这一轮的账本（runOfTurn 取，不是实例终身累加） */
-	run: RunUsage;
+	finalText?: string;	// 最终回复：本回合最后一块正文（折叠后唯一保留的正文）
+	run: RunUsage;	// 这一轮的账本（runOfTurn 取，不是实例终身累加）
 	startedAt: number;
 	lastUpdatedAt: number;
-	/** 讨论组主会话里成员发言自带头部，不再叠一层 AGENT 头 */
-	showAgentHeader: boolean;
+	showAgentHeader: boolean;	// 讨论组主会话里成员发言自带头部，不再叠一层 AGENT 头
 }
 
 /** 从两种 item 里挑出内容（给 <Switch>/<Match> 用，避免在 JSX 里写类型断言） */
@@ -82,20 +81,35 @@ function textOf(block: RenderLlmBlock): string | undefined {
 	return parts.length > 0 ? parts.join('\n\n') : undefined;
 }
 
+/**
+ * 一次「发言」的身份，用来决定两块是不是同一位成员的同一轮。
+ *
+ * 讨论组主会话里：已落盘的镜像条目都带 `groupSeq`（一次扇出一个号，能区分同一成员连续两轮）；
+ * 在飞的镜像条目只有 `speaker`（SSE 事件不带 groupSeq），用发言人兜底。
+ * ⚠️ 普通会话两者都没有 ⇒ undefined，退回「有正文才切段」的老规则。
+ */
+function speechKeyOf(block: RenderLlmBlock): string | undefined {
+	if (block.groupSeq !== undefined) return `seq:${block.groupSeq}`;
+	return block.speaker ? `spk:${block.speaker}` : undefined;
+}
+
 /** 一组 llm 块 → 一行概览需要的统计 */
 function makeSegment(blocks: RenderLlmBlock[]): WorkSegment {
 	let toolCalls = 0;
 	let toolFailures = 0;
 	let text: string | undefined;
+	let speaker: string | undefined;
 	for (const block of blocks) {
 		if (!text) text = textOf(block);
+		// 讨论组主会话里整轮镜像条目都带同一个 speaker，取第一个就够了
+		if (!speaker && block.speaker) speaker = block.speaker;
 		for (const sub of block.subBlocks) {
 			if (sub.type !== 'tool') continue;
 			toolCalls += 1;
 			if (sub.status === 'error') toolFailures += 1;
 		}
 	}
-	return { key: blocks[0]?.key ?? '', blocks, text, toolCalls, toolFailures, llmCalls: blocks.length };
+	return { key: blocks[0]?.key ?? '', blocks, text, speaker, toolCalls, toolFailures, llmCalls: blocks.length, isLast: false };
 }
 
 /** 概览文案：`n 次工具调用（其中 n 次失败），n 次 LLM 调用`；失败数为 0 时省掉括号 */
@@ -113,6 +127,7 @@ export function groupTurns(node: RenderAgentNode): TurnGroup[] {
 	const groups: TurnGroup[] = [];
 	let current: TurnGroup | undefined;
 	let pendingLlm: RenderLlmBlock[] = [];
+	let pendingSpeechKey: string | undefined;
 	let headerChecked = false;
 
 	/** 把攒着的 llm 块收成一段，挂到当前回合 */
@@ -121,6 +136,7 @@ export function groupTurns(node: RenderAgentNode): TurnGroup[] {
 		const segment = makeSegment(pendingLlm);
 		current.items.push({ kind: 'segment', key: segment.key, segment });
 		pendingLlm = [];
+		pendingSpeechKey = undefined;
 	};
 
 	const ensureGroup = (block: RenderBlock): TurnGroup => {
@@ -165,8 +181,17 @@ export function groupTurns(node: RenderAgentNode): TurnGroup[] {
 		}
 
 		if (block.type === 'llm') {
-			// 有正文的块开启新的一段；整段的第一块（哪怕自己就有正文）留在当前段
-			if (pendingLlm.length > 0 && textOf(block)) flushLlm();
+			const speechKey = speechKeyOf(block);
+			/**
+			 * 讨论组：换一次扇出（或换人）就换段。⚠️ 不能只看「有没有正文」——
+			 * 弃权那轮只有思考 / 工具、没有正文，光按正文切会把它并进相邻成员的段里，
+			 * 折叠后一个段里出现好几位成员。普通会话没有发言身份，仍按「有正文的块开启新段」。
+			 */
+			const startsNewSegment = pendingLlm.length > 0 && (
+				speechKey !== undefined ? speechKey !== pendingSpeechKey : !!textOf(block)
+			);
+			if (startsNewSegment) flushLlm();
+			if (pendingSpeechKey === undefined) pendingSpeechKey = speechKey;
 			pendingLlm.push(block);
 		} else {
 			flushLlm();	// 非 llm 块按原顺序独立渲染，先前的段排在它前面
@@ -174,6 +199,25 @@ export function groupTurns(node: RenderAgentNode): TurnGroup[] {
 		}
 	}
 	flushLlm();
+
+	/**
+	 * 全树只标一个「最后一段」为默认展开。
+	 * ⚠️ 不要用渲染层的 `item().key === lastSegmentKey()` 判：流式时正文出现会让分界往前移，
+	 *    两个不同来源的 accessor 可能短暂给出两个「最后一段」，于是倒数第二段也跟着展开、收不回去。
+	 *    分组是纯函数，每次重算都重新标一次，天然只有一个 true。
+	 */
+	let lastSegment: WorkSegment | undefined;
+	for (let i = groups.length - 1; i >= 0 && !lastSegment; i--) {
+		const items = groups[i].items;
+		for (let j = items.length - 1; j >= 0; j--) {
+			const item = items[j];
+			if (item.kind === 'segment') {
+				lastSegment = item.segment;
+				break;
+			}
+		}
+	}
+	if (lastSegment) lastSegment.isLast = true;
 
 	// 最终回复 = 最后一句正文。按分组规则只有每段的第一个块可能带正文，从后往前找即可
 	for (const group of groups) {

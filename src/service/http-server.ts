@@ -10,7 +10,7 @@
 
 import { createReadStream, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, RequestLogLevel, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, UserConfig } from '@shared/agent';
+import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, GroupConfigPatch, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, RequestLogLevel, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, UserConfig } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DRAFT_MEDIA_CONVERSATION_ID, IMAGE_QUALITY_VALUES, VIDEO_QUALITY_VALUES } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import * as agentRunner from './runner';
@@ -362,6 +362,15 @@ export function startHttpServer(options: { channel?: string } = {}) {
 				const body = await readBody(req);
 				const params = JSON.parse(body || '{}') as { conversationIds?: string[]; name?: string; blankCount?: number };
 				const result = groupManager.createGroup({ conversationIds: params.conversationIds ?? [], name: params.name, blankCount: params.blankCount });
+				sendJson(res, result.ok ? 200 : 400, result);
+				return;
+			}
+
+			// 组配置：主会话的 Composer 改一项 → 批量写进每个成员会话；maxRounds 写进组对象本身
+			if (req.method === 'POST' && path === '/api/groups/config') {
+				const body = await readBody(req);
+				const params = JSON.parse(body || '{}') as { groupId?: string; patch?: GroupConfigPatch };
+				const result = groupManager.updateGroupConfig(params.groupId ?? '', params.patch ?? {});
 				sendJson(res, result.ok ? 200 : 400, result);
 				return;
 			}

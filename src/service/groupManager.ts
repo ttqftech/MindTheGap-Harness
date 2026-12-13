@@ -22,14 +22,13 @@
  * runManager 反向依赖这里只能靠注入（groupRunHooks 由 http-server 塞进 initRunManager），避免成环。
  */
 
-import type { AgentInstance, AgentInstanceMessage, AgentRunRequest, ConversationRunStatus, DiscussionGroup, DiscussionGroupMember, GroupSpeechSource, LlmAttachmentRef, LlmMessage, ModelConfig, ToolResult, UsageEntry } from '@shared/agent';
-import { DEFAULT_THINKING_PARAM } from '@shared/agent';
+import type { AgentInstance, AgentInstanceMessage, AgentRunRequest, ChatConfig, ConversationRunStatus, DiscussionGroup, DiscussionGroupMember, GroupConfigPatch, GroupSpeechSource, LlmAttachmentRef, LlmMessage, ModelConfig, ToolResult, UsageEntry } from '@shared/agent';
+import { DEFAULT_CHAT_CONFIG, DEFAULT_THINKING_PARAM } from '@shared/agent';
 import type { GroupRunHooks } from './runner';
 import { ensureConversationRoot, message } from './runner';
 import type { GroupRunHandle } from './runManager';
 import { broadcastToConversation, cancelRun, getRunner, groupChanged, notifyParentOfTerminal, registerGroupRun, startGroupMemberTurn, unregisterGroupRun } from './runManager';
 import { conversations, conversationMetas, createConversation, discussionGroups, flushGroups, getConversationCtxById, groupOfConversation, settings, snapshot } from './storage';
-import { getMode } from './plugins/loader';
 import { copyAttachmentToConversation } from './attachments';
 import { normalizeInterjections } from './interjections';
 import * as background from './background';
@@ -274,7 +273,7 @@ function newMember(conversationId: string, group: DiscussionGroup): DiscussionGr
 }
 
 /**
- * 建组：新建主会话（真 conversation，chatConfig 克隆全局默认模板）+ 记录组关系 +
+ * 建组：新建主会话（真 conversation，chatConfig 只是结构兜底，用户不在这里登记配置）+ 记录组关系 +
  * 主会话写成员名单 system、每个成员写「你 + 其余成员」system（§0.3）。
  * 成员来自勾选的已有会话与 `blankCount` 个额外新建的空白会话，两者走同一套入组流程。
  */
@@ -326,6 +325,46 @@ export function createGroup(params: { conversationIds: string[]; name?: string; 
 	logMsg(`[Group] 建组 ${groupId}：主会话 ${main.id}，成员 ${group.members.map((m) => m.displayName).join('、')}`);
 	return { ok: true, group: snapshot(group), mainConversationId: main.id };
 }
+
+// #region 组配置（主会话 Composer → 批量下发到每个成员会话）
+
+/**
+ * 批量改组内所有成员会话的配置：模式 / 模型 / 强度 / 安全性 / 工作目录属于真正跑 LLM 的成员，
+ * 主会话只提供操作入口，自己不存这些值。
+ *
+ * ⚠️ 每个成员都拿自己原有的 chatConfig 打底再覆盖，不能整份替换成前端传来的对象 ——
+ *    只改一个 safety 就把成员的模型 / 强度 / modeParams 一起抹掉。chatPatch 里的对象字段要整块传。
+ * `maxRounds` 落在 groups.json 的组对象上，`folderId` 在会话 meta 顶层，两者与 chatConfig 分开写。
+ */
+export function updateGroupConfig(groupId: string, patch: GroupConfigPatch): { ok: boolean; error?: string } {
+	const group = discussionGroups[groupId];
+	if (!group) return { ok: false, error: `讨论组不存在: ${groupId}` };
+	const { folderId, maxRounds, ...chatPatch } = patch;
+	if (maxRounds !== undefined) {
+		const rounds = clampGroupRounds(maxRounds);
+		if (rounds === null) return { ok: false, error: '最大轮数不是有效数字' };
+		group.maxRounds = rounds;
+	}
+	for (const member of group.members) {
+		const conversation = conversations[member.conversationId];
+		if (!conversation) continue;
+		const base: ChatConfig = conversation.chatConfig ?? settings.chatDefaults;
+		if (Object.keys(chatPatch).length > 0) {
+			conversation.chatConfig = {
+				...DEFAULT_CHAT_CONFIG,
+				...snapshot(settings.chatDefaults),
+				...snapshot(base),
+				...chatPatch,
+			};
+			if (chatPatch.modeId !== undefined) conversation.modeId = chatPatch.modeId;
+		}
+		if (folderId !== undefined) conversation.folderId = folderId;
+	}
+	flushGroupsAndNotify();
+	return { ok: true };
+}
+
+// #endregion
 
 /** 往已有组里加会话（建组后再加 / agent 用 discussion_join 拉人）。解散后的空组也走这里（D11） */
 export function joinToGroup(groupId: string, conversationIds: string[]): { ok: boolean; added?: DiscussionGroupMember[]; error?: string } {
@@ -539,21 +578,12 @@ function clampGroupRounds(value: unknown): number | null {
 }
 
 /**
- * 圈数上限从哪里来（跟 mode 用同一套配置），按优先级：
- * ① 本次 run 的 `params.groupMaxRounds` —— Composer 表单值，想按会话临时改就给模式加个 form 控件；
- * ② 主会话 `chatConfig.modeParams[modeId].groupMaxRounds` —— 该会话存过的表单选择；
- * ③ 主会话模式的 `mode.json → params.groupMaxRounds` —— 想全局定就改这一行；
- * ④ 兜底 8 圈。
- * ⚠️ 讨论组没有自己的 mode：模式挂在会话上（主会话的 mode 只是 Composer 配置载体，成员各用各的）。
+ * 圈数上限只有一个来源：groups.json 里这个组自己的 `maxRounds`（老组没存 = 兜底 8 圈）。
+ * ⚠️ 它不是会话的聊天配置，也不看 modeId —— 主会话的 Composer 只管成员参数，
+ *    组级调度参数由组对象持有，解散时随组一起消失。
  */
-function groupMaxRoundsFor(mainId: string, override: unknown): number {
-	const conv = conversations[mainId];
-	const cfg = conv?.chatConfig ?? settings.chatDefaults;
-	const modeId = conv?.modeId ?? cfg.modeId;
-	return clampGroupRounds(override)
-		?? clampGroupRounds(cfg.modeParams?.[modeId]?.groupMaxRounds)
-		?? clampGroupRounds(getMode(modeId)?.params?.groupMaxRounds)
-		?? DEFAULT_GROUP_MAX_ROUNDS;
+function groupMaxRoundsFor(group: DiscussionGroup): number {
+	return clampGroupRounds(group.maxRounds) ?? DEFAULT_GROUP_MAX_ROUNDS;
 }
 
 const coordinators = new Map<string, GroupCoordinator>();	// mainConversationId → 协调器
@@ -720,9 +750,9 @@ function removeSilentTail(root: AgentInstance): void {
 // #region 发言入口（http-server 的 /api/agent/run 组内分流）
 
 /** 以主会话的名义开一轮轮转（handleGroupRun 与组外直接组队共用） */
-function startCoordinator(group: DiscussionGroup, maxRoundsOverride?: unknown): void {
+function startCoordinator(group: DiscussionGroup): void {
 	const mainId = group.mainConversationId;
-	const coordinator = new GroupCoordinator(group.id, mainId, groupMaxRoundsFor(mainId, maxRoundsOverride));
+	const coordinator = new GroupCoordinator(group.id, mainId, groupMaxRoundsFor(group));
 	coordinators.set(mainId, coordinator);
 	registerGroupRun(mainId, coordinator);
 	void coordinator.drive();
@@ -748,7 +778,7 @@ export function handleGroupRun(request: AgentRunRequest): { ok: boolean; convers
 	}
 
 	fanoutUserMessage(group, text, request.attachments, request.conversationId);
-	startCoordinator(group, request.params?.groupMaxRounds);
+	startCoordinator(group);
 	return { ok: true, conversationId: mainId };
 }
 
