@@ -52,14 +52,15 @@ const INLINE_REF = /\[([A-Za-z_$][\w$]*(?:\.[\w$]+)*)\]/g;
  * 插值时**不碰**的键。
  *
  * - `modeJson*` / `plugin*`：模式自身的元信息，改了没有意义还会把源码编辑器弄乱；
- * - `prompt` / `statePrompt` / `reflectionPrompt`：这几份是模板文件，变量走 `{{ }}`，
- *   不参与 `[x]` 插值（否则提示词里想写方括号示例就会被吃掉）；
+ * - `prompt` / `statePrompt` / `reflectionPrompt` / `compressResultPrompt`：这几份是模板文件，
+ *   变量走 `{{ }}`，不参与 `[x]` 插值（否则提示词里想写方括号示例就会被吃掉）；
  * - `params` / `form` / `vars`：变量的来源本身。
  */
 const SKIP_KEYS = new Set([
 	'id', 'pluginId', 'pluginName', 'pluginDir',
 	'modeJsonText', 'modeJsonPath',
 	'prompt', 'statePrompt', 'reflectionPrompt', 'reflectionPromptPath',
+	'compressResultPrompt', 'compressResultPromptFile',
 	'params', 'form', 'vars',
 ]);
 
@@ -292,11 +293,14 @@ function coerceKnownNumbers(mode: ModeDefinition): void {
 		const n = Number(mode.maxDepth);
 		if (Number.isFinite(n)) mode.maxDepth = n;
 	}
+	// `limits` 里全是数字语义（`maxRounds` 与任意档位号的 `roundsWarnAtRemaining<N>` /
+	// `ctxWarnAtRemaining<N>`），键名开放，所以整块遍历，不列死名单。
+	// ⚠️ 引用没解析出来时值会留在 `"[xxx]"`，Number 得到 NaN —— 保留原样让加载期 warn 看得见。
 	const limits = mode.limits as Record<string, unknown> | undefined;
 	if (limits) {
-		for (const key of ['totalRounds', 'agentInstanceRounds', 'warnAtRemaining']) {
-			const n = Number(limits[key]);
-			if (limits[key] !== undefined && Number.isFinite(n)) limits[key] = n;
+		for (const [key, value] of Object.entries(limits)) {
+			const n = Number(value);
+			if (value !== undefined && value !== null && value !== '' && Number.isFinite(n)) limits[key] = n;
 		}
 	}
 }

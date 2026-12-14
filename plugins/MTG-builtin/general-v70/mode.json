@@ -1,0 +1,275 @@
+{
+	"id": "general-v70",
+	"name": "通用 v70",
+	"description": "",
+	"rootAgent": "general",
+	"maxDepth": "[maxDepth]",
+	"todoList": {
+		"enabled": true,
+		"writable": true
+	},
+	"mcpDisabled": false,
+	"limits": {
+		"maxRounds": "[maxRounds]",
+		"roundsWarnAtRemaining1": "[roundsWarnAtRemaining1]",
+		"roundsWarnAtRemaining2": "[roundsWarnAtRemaining2]",
+		"roundsWarnAtRemaining3": "[roundsWarnAtRemaining3]",
+		"ctxWarnAtRemaining1": "[ctxWarnAtRemaining1]",
+		"ctxWarnAtRemaining2": "[ctxWarnAtRemaining2]",
+		"ctxWarnAtRemaining3": "[ctxWarnAtRemaining3]"
+	},
+	"params": {
+		"intensity": "low",
+		"visibleTools": [
+			"file_read",
+			"file_list",
+			"file_search",
+			"file_write",
+			"file_append",
+			"file_edit",
+			"file_delete",
+			"file_rename",
+			"shell",
+			"ask_user",
+			"web_fetch",
+			"web_search",
+			"list_conversations",
+			"discussion_join",
+			"discussion_leave",
+			"todo_list_read",
+			"todo_list_write"
+		],
+		"maxDepth": 0,
+		"maxRounds": 0,
+		"roundsWarnAtRemaining1": 0,
+		"roundsWarnAtRemaining2": 0,
+		"roundsWarnAtRemaining3": 0,
+		"ctxWarnAtRemaining1": 0,
+		"ctxWarnAtRemaining2": 0,
+		"ctxWarnAtRemaining3": 0,
+		"reflectionCount": 0,
+		"roleAgents": [
+			"general"
+		],
+		"isLow": true,
+		"isMedium": false,
+		"isHigh": false,
+		"isXhigh": false,
+		"isUltra": false,
+		"preferWebSearch": "default",
+		"preferWebSearchLow": false,
+		"preferWebSearchHigh": false
+	},
+	"form": [
+		{
+			"key": "intensity",
+			"label": "Harness 强度",
+			"type": "select",
+			"description": "设定 harness 的努力程度。低档适合简单工作，节省 token；高档适合复杂工作，条理性更好。挡位决定了 harness 的提示词、可用工具、预算配置。中途切换将导致无法复用 KV Cache，可能会增加耗费。",
+			"options": [
+				{
+					"label": "低",
+					"value": "low",
+					"description": "适用于查文件、读文档、简单信息搜索等。不规划、不委托、不复盘",
+					"vars": {
+						"visibleTools": [
+							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
+							"shell",
+							"ask_user",
+							"web_fetch", "web_search",
+							"background_start", "background_output", "background_wait", "background_stop"
+						],
+						"maxDepth": 0,
+						"maxRounds": 30,
+						"roundsWarnAtRemaining1": 15,
+						"roundsWarnAtRemaining2": 1,
+						"roundsWarnAtRemaining3": 0,
+						"ctxWarnAtRemaining1": 0.6,
+						"ctxWarnAtRemaining2": 0.3,
+						"ctxWarnAtRemaining3": 0.1,
+						"reflectionCount": 0,
+						"roleAgents": [],
+						"isLow": true,
+						"isMedium": false,
+						"isHigh": false,
+						"isXhigh": false,
+						"isUltra": false
+					}
+				},
+				{
+					"label": "中",
+					"value": "medium",
+					"description": "适用于整理文档、批量改名、简单改动。操作完成后非强制性简单验证",
+					"vars": {
+						"visibleTools": [
+							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
+							"shell",
+							"ask_user",
+							"web_fetch", "web_search",
+							"background_start", "background_output", "background_wait", "background_stop",
+							"todo_list_read", "todo_list_write"
+						],
+						"maxDepth": 0,
+						"maxRounds": 60,
+						"roundsWarnAtRemaining1": 30,
+						"roundsWarnAtRemaining2": 2,
+						"roundsWarnAtRemaining3": 0,
+						"ctxWarnAtRemaining1": 0.6,
+						"ctxWarnAtRemaining2": 0.3,
+						"ctxWarnAtRemaining3": 0.1,
+						"reflectionCount": 0,
+						"roleAgents": [],
+						"isLow": false,
+						"isMedium": true,
+						"isHigh": false,
+						"isXhigh": false,
+						"isUltra": false
+					}
+				},
+				{
+					"label": "高",
+					"value": "high",
+					"description": "适用于多文件改动、功能重构等复杂工作。先摸清影响面，分批改。操作完成后非强制性验证",
+					"vars": {
+						"visibleTools": [
+							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
+							"shell",
+							"ask_user",
+							"web_fetch", "web_search",
+							"background_start", "background_output", "background_wait", "background_stop",
+							"todo_list_read", "todo_list_write",
+							"delegate", "ask_child", "resume_child",
+							"list_conversations"
+						],
+						"maxDepth": 1,
+						"maxRounds": 90,
+						"roundsWarnAtRemaining1": 40,
+						"roundsWarnAtRemaining2": 3,
+						"roundsWarnAtRemaining3": 0,
+						"ctxWarnAtRemaining1": 0.6,
+						"ctxWarnAtRemaining2": 0.3,
+						"ctxWarnAtRemaining3": 0.1,
+						"reflectionCount": 0,
+						"roleAgents": [
+							"general"
+						],
+						"isLow": false,
+						"isMedium": false,
+						"isHigh": true,
+						"isXhigh": false,
+						"isUltra": false
+					}
+				},
+				{
+					"label": "超高",
+					"value": "xhigh",
+					"description": "适用于跨模块重构等复杂工作。分阶段推进，委托、讨论组等工具全开",
+					"vars": {
+						"visibleTools": [
+							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
+							"shell",
+							"ask_user",
+							"web_fetch", "web_search",
+							"background_start", "background_output", "background_wait", "background_stop",
+							"todo_list_read", "todo_list_write",
+							"delegate", "ask_child", "resume_child",
+							"list_conversations",
+							"discussion_join", "discussion_leave"
+						],
+						"maxDepth": 2,
+						"maxRounds": 120,
+						"roundsWarnAtRemaining1": 40,
+						"roundsWarnAtRemaining2": 3,
+						"roundsWarnAtRemaining3": 0,
+						"ctxWarnAtRemaining1": 0.6,
+						"ctxWarnAtRemaining2": 0.3,
+						"ctxWarnAtRemaining3": 0.1,
+						"reflectionCount": 0,
+						"roleAgents": [
+							"general"
+						],
+						"isLow": false,
+						"isMedium": false,
+						"isHigh": false,
+						"isXhigh": true,
+						"isUltra": false
+					}
+				},
+				{
+					"label": "极致",
+					"value": "ultra",
+					"description": "数值更高的“超高”，且启用反思功能，压榨模型能力",
+					"vars": {
+						"visibleTools": [
+							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
+							"shell",
+							"ask_user",
+							"web_fetch", "web_search",
+							"background_start", "background_output", "background_wait", "background_stop",
+							"todo_list_read", "todo_list_write",
+							"delegate", "ask_child", "resume_child",
+							"list_conversations",
+							"discussion_join", "discussion_leave"
+						],
+						"maxDepth": 5,
+						"maxRounds": 200,
+						"roundsWarnAtRemaining1": 40,
+						"roundsWarnAtRemaining2": 3,
+						"roundsWarnAtRemaining3": 0,
+						"ctxWarnAtRemaining1": 0.6,
+						"ctxWarnAtRemaining2": 0.3,
+						"ctxWarnAtRemaining3": 0.1,
+						"reflectionCount": 1,
+						"roleAgents": [
+							"general"
+						],
+						"isLow": false,
+						"isMedium": false,
+						"isHigh": false,
+						"isXhigh": false,
+						"isUltra": true
+					}
+				}
+			]
+		},
+		{
+			"key": "preferWebSearch",
+			"label": "联网搜索倾向",
+			"type": "select",
+			"description": "从提示词上设定对于不确定知识的联网搜索倾向性",
+			"options": [
+				{
+					"label": "默认",
+					"value": "default",
+					"description": "不另设提示词",
+					"vars": {
+						"preferWebSearchLow": false,
+						"preferWebSearchHigh": false
+					}
+				},
+				{
+					"label": "加强",
+					"value": "low",
+					"description": "轻度加强联网搜索倾向",
+					"vars": {
+						"preferWebSearchLow": true,
+						"preferWebSearchHigh": false
+					}
+				},
+				{
+					"label": "更强",
+					"value": "high",
+					"description": "重度加强联网搜索倾向",
+					"vars": {
+						"preferWebSearchLow": false,
+						"preferWebSearchHigh": true
+					}
+				}
+			]
+		}
+	],
+	"ui": {
+		"icon": "🧭",
+		"accent": "teal"
+	}
+}

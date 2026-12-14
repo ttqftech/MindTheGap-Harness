@@ -72,7 +72,8 @@ const TITLE_SCHEMA = {
 function firstUserMessage(ctx: AgentCtx | null): string {
 	if (!ctx) return '';
 	const instances = Object.values(ctx.agentInstances ?? {});
-	// 根实例优先：子实例的首条 user 消息是父 Agent 下发的 task，不是用户原话
+	// 普通会话里根实例优先：子实例的首条 user 消息是父 Agent 下发的 task，不是用户原话。
+	// ⚠️ 子 Agent 是独立会话，它的根实例也带 parentAgentInstanceId —— 但一个 ctx 只有一个实例，排序不影响结果。
 	const ordered = [...instances.filter((instance) => !instance.parentAgentInstanceId), ...instances.filter((instance) => instance.parentAgentInstanceId)];
 	for (const instance of ordered) {
 		const message = instance.messages?.find((entry) => entry.role === 'user' && entry.content?.trim());

@@ -256,6 +256,7 @@ function spawnChildRun(params: ChildSpawnParams): ChildSpawnResult {
 		params: params.vars,
 		chatConfig: snapshot(child.chatConfig),
 		depthOffset: params.depthOffset,
+		parentAgentInstanceId: params.parentAgentInstanceId,
 	});
 	if (!result.ok) return { error: result.error ?? '子会话启动失败' };
 
@@ -292,6 +293,7 @@ function resumeChildRun(params: ChildResumeParams): { ok: boolean; error?: strin
 		params: params.vars,
 		chatConfig: snapshot(childConversation.chatConfig),
 		depthOffset: params.depthOffset,
+		parentAgentInstanceId: params.parentAgentInstanceId,
 	});
 	return result.ok ? { ok: true } : { ok: false, error: result.error };
 }

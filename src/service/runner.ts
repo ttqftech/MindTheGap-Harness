@@ -19,7 +19,7 @@
  */
 
 import { join } from 'node:path';
-import type { AgentCtx, AgentDefinition, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, AgentRunRequest, AgentStreamEvent, BackgroundTask, ChildLink, ConversationRunStatus, LlmAttachmentRef, LlmMessage, LlmPurpose, LlmTriggerReason, MediaKind, ModeDefinition, ModelConfig, ParamValue, StreamEventDraft, TokenUsage, ToolControl, ToolResult, ToolResultInfo, ToolSafety, UsageEntry } from '@shared/agent';
+import type { AgentCtx, AgentDefinition, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, AgentRunRequest, AgentStreamEvent, BackgroundTask, ChildLink, ConversationRunStatus, LlmAttachmentRef, LlmMessage, LlmPurpose, LlmTriggerReason, MediaKind, ModeDefinition, ModeLimits, ModelConfig, ParamValue, StreamEventDraft, TokenUsage, ToolControl, ToolResult, ToolResultInfo, ToolSafety, UsageEntry } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG } from '@shared/agent';
 import { callLlm, LlmEmptyResponseError } from './llm/model';
 import { callLlmStructured } from './llm/structured';
@@ -29,7 +29,7 @@ import { conversations, ensureConversationDir, getConversationCtxById, settings,
 import { readAttachmentBase64, attachmentExists } from './attachments';
 import { normalizeInterjections, hasUnansweredInterjection } from './interjections';
 import { logMsg } from '../shared/utils';
-import { renderSystemPrompt, renderStatePrompt, renderReflectionPrompt } from './prompt';
+import { renderSystemPrompt, renderStatePrompt, renderReflectionPrompt, roundsWarnLevel } from './prompt';
 import { applyModeVars, resolveModeVars, type ModeParamSelections } from '../shared/modeParams';
 import { normalizeSafety } from './safety';
 import { executeTool, getBuiltinToolNames, getToolsForAgentInstance, toLlmTools, type AgentTool, type ToolContext, type ToolLlmRequest, type ToolLlmResult, type TodoListWriteArgs } from './tools';
@@ -116,14 +116,14 @@ const callLlmWithRetry: typeof callLlm = async (...args) => {
 };
 
 /**
- * 预算见底时塞给模型的那一句。
+ * 轮数用尽时塞给模型的那一句。
  *
- * 原来预算一到就直接 `endPath(forced)`：一句机器生成的「[预算耗尽]」贴上去，实例标 failed，**模型自己做的那些改动没有任何交代**——用户看到的是失败，实际东西都改对了
- * 现在改成分两步：先用这句话换一**轮真正的收尾**（它看得懂、也能真的把交付说明写出来），下一次再超预算才强制结束。
+ * 原来轮数一到就直接 `endPath(forced)`：一句机器生成的「预算耗尽」贴上去，实例标 failed，**模型自己做的那些改动没有任何交代** —— 用户看到的是失败，实际东西都改对了。
+ * 现在改成分两步：先用这句话换一**轮真正的收尾**（它看得懂、也能真的把交付说明写出来），下一次再超上限才强制结束。
  */
-const BUDGET_LAST_CALL =
-	'预算只剩最后一轮了。别再发起任何工具调用，直接把已经做的事交代清楚：' +
-	'改了哪些文件、怎么验的（命令 + 关键输出）、还有哪些没做完或需要用户拍板的。没跑过的别说跑过。';
+const ROUNDS_LAST_CALL_TAIL_PROMPT = '轮数已经用尽，这是最后一次回复机会。别再发起任何工具调用，直接把已经做的事交代清楚：改了哪些文件、怎么验的（命令 + 关键输出）、还有哪些没做完或需要用户拍板的。';
+
+const ROUNDS_LAST_CALL_STRIP_TOOLS = true;	// 收尾轮摘掉工具。摘掉会重算首条 system prompt（含工具清单），那一轮的 KV Cache 前缀必然失效。轮数上限本身已经兜住「不许再开工」，更在意缓存命中就关掉它。
 
 /**
  * 反思追问的信封。
@@ -336,6 +336,8 @@ export interface ChildSpawnParams {
 	title: string;
 	task: string;
 	parentConversationId: string;
+	/** 委托方实例的 id；写进子会话根实例的 `parentAgentInstanceId`，供提示词作用域判定子 Agent 身份 */
+	parentAgentInstanceId: string;
 	depthOffset: number;
 	modeId: string;
 	vars: Record<string, ParamValue>;
@@ -347,6 +349,8 @@ export interface ChildResumeParams {
 	childConversationId: string;
 	userMessage: string;
 	wakeUp?: boolean;
+	/** 委托方实例 id；已存在的子会话根实例缺这个字段时由 run() 补写 */
+	parentAgentInstanceId: string;
 	depthOffset: number;
 	modeId: string;
 	vars: Record<string, ParamValue>;
@@ -388,6 +392,8 @@ export class AgentRunner {
 	private options: RunnerOptions;
 	/** 本次 run 根实例的深度起点：委托运行时 = 父 depth + 1；用户直接发言 = 0（见 AgentRunRequest.depthOffset） */
 	private depthOffset: number;
+	/** 委托方实例 id（子会话才有）；写进根实例后，`isSubAgent` / `parentPrompt` 才不再是死变量 */
+	private parentAgentInstanceId?: string;
 	/** 讨论组轮次提示（「轮到你发言」）：挂在每次 LLM 请求尾部，不写进 messages；仅 runGroupTurn 设置 */
 	private groupTailPrompt = '';
 
@@ -426,6 +432,7 @@ export class AgentRunner {
 		this.ctx = params.ctx;
 		this.options = params.options ?? {};
 		this.depthOffset = params.request.depthOffset ?? 0;
+		this.parentAgentInstanceId = params.request.parentAgentInstanceId;
 		this.donePromise = new Promise((resolve) => {
 			this.doneResolve = resolve;
 		});
@@ -527,9 +534,8 @@ export class AgentRunner {
 		// 附件由前端先上传进会话附件目录（远程连接也一样），ctx 里只落引用；请求时再读成 base64。
 		// 只留下产物还在的引用，避免 ctx 里挂一串读不出来的空壳；顺序原样保留（用户添加的顺序）
 		const attachments = (attachmentRefs ?? []).filter((attachment) => !!attachment?.file && attachmentExists(this.conversationId, attachment.file));
-		const limits = this.getModeLimits();
-		this.ctx.budget = { total: limits.totalRounds, spent: 0 };
-		// ⚠️ 循环预算（`ctx.budget` + 每个实例的 `rounds`）是**一次 run 的护栏**，不是会话 / 实例的终身上限：用户一开口就是新的预算周期。
+		// ⚠️ `instance.rounds` 是**一次 run 的护栏**，不是会话 / 实例的终身上限：用户一开口就重新计数。
+		//    子 Agent 在独立 conversation 里跑，它的轮数不占本会话额度，所以这里只有一道上限。
 		for (const instance of Object.values(this.ctx.agentInstances)) instance.rounds = 0;
 		this.ctx.modeId = this.mode.id;
 
@@ -566,6 +572,8 @@ export class AgentRunner {
 		}
 		// 深度跟着本次 run 走：委托运行 = 父 depth + 1，用户直接发言 = 0（子 Agent 因此又能往下委托一层）
 		root.depth = this.depthOffset;
+		// resume 唤醒的是已存在的根实例（不走 createInstance），这里补一次父子标记，让老会话也能用上
+		if (this.parentAgentInstanceId && !root.parentAgentInstanceId) root.parentAgentInstanceId = this.parentAgentInstanceId;
 
 		/**
 		 * 上一轮挂起的 client 工具（ask_user）在用户发新消息时算作「已跳过」
@@ -637,8 +645,6 @@ export class AgentRunner {
 	 */
 	async runGroupTurn(tailPrompt: string): Promise<void> {
 		this.groupTailPrompt = tailPrompt;
-		const limits = this.getModeLimits();
-		this.ctx.budget = { total: limits.totalRounds, spent: 0 };
 		for (const instance of Object.values(this.ctx.agentInstances)) instance.rounds = 0;
 		this.ctx.modeId = this.mode.id;
 
@@ -658,14 +664,11 @@ export class AgentRunner {
 
 	// #region 实例管理
 
-	/** 获取当前模式配置的的运行限制。若未配置（理论上保存时校验可以避免用户不配置此项）则给一个较高的限制值 */
-	private getModeLimits() {
+	/** 获取本次 run 生效的模式限制（`limits` 已过 `[var]` 插值）。档位阈值由 prompt.ts 按前缀扫描，这里只取一道轮数上限 */
+	private getModeLimits(): { maxRounds: number; limits: ModeLimits } {
 		const limits = this.mode.limits ?? {};
-		return {
-			totalRounds: limits.totalRounds ?? 1000,
-			agentInstanceRounds: limits.agentInstanceRounds ?? 200,
-			warnAtRemaining: limits.warnAtRemaining ?? 0,
-		};
+		const raw = Number(limits.maxRounds);
+		return { maxRounds: Number.isFinite(raw) && raw > 0 ? raw : 1000, limits };
 	}
 
 	private getAgentDefinitionByInstance(agentInstance: AgentInstance): AgentDefinition {
@@ -687,6 +690,9 @@ export class AgentRunner {
 			modeId: this.mode.id,
 			agentId: params.agentId,
 			agentName: params.def.name,
+			// ⭐ 子会话是独立 conversation，它的根实例在自己 ctx 里就是根，但相对父会话仍是子 Agent。
+			//    写进实例后 emitEvent 会带上它，提示词作用域的 `isSubAgent` / `parentPrompt` 也就真正生效。
+			parentAgentInstanceId: this.parentAgentInstanceId,
 			depth: params.depth,
 			status: 'running',
 			task: params.task,
@@ -709,6 +715,9 @@ export class AgentRunner {
 			task: params.task,
 			attachments: params.attachments,
 		});
+		// ⚠️ 这里**不要**补 `parentAgentInstanceId`：前端靠「agent_start 没带父 id」判定本会话的根实例，
+		//    带了会让它认不出根、渲染树空掉；而且子会话的 userMessage 已经写了 `[来自父 Agent 的任务]` 前缀，
+		//    前端看到父 id 会再拼一次，出现双前缀。父子关系只落在实例与审计事件里，不进这条流。
 		this.emitStream({
 			type: 'agent_start',
 			agentInstanceId: instance.agentInstanceId,
@@ -762,28 +771,32 @@ export class AgentRunner {
 
 			const limits = this.getModeLimits();
 			instance.rounds += 1;
-			this.ctx.budget.spent += 1;
 
-			// 预算耗尽 → 先给一轮「收尾」的机会，下一轮还超预算才强制收尾
-			// （把「因预算耗尽中止」交还父实例判断，而不是静默丢弃）
-			const roundCap = limits.agentInstanceRounds;
-			if (instance.rounds > roundCap || this.ctx.budget.spent > limits.totalRounds) {
-				const alreadyWarned = instance.messages.some((m) => m.role === 'system' && !m.uiOnly && m.content === BUDGET_LAST_CALL);
-				if (!alreadyWarned) {
-					instance.messages.push(message({ role: 'system', content: BUDGET_LAST_CALL }));
-					instance.lastUpdatedAt = now();
-					// 落到这里继续走正常的 LLM 调用，等于把最后一轮花在「把话交代清楚」上
-				} else {
-					const reason = instance.rounds > roundCap ? '本实例循环上限' : '总循环预算';
-					nextTrigger = await this.endPath(instance, `[预算耗尽] 因${reason}中止。已完成部分见此前消息；未完成项需父 Agent 决定是否继续。`, { forced: true });
-					return;
-				}
+			// ⭐ 单轨上限：跑到 `maxRounds` 这一轮就禁用工具、只让模型交代结论，与模板 `roundsWarn3`
+			//    （剩余 0 轮那一档「工具调用已被禁用」）对齐。再重入一轮才强制结束，避免静默丢弃成果。
+			//    上下文压缩是另一条独立的触发源（见下方锚点），不走这条轮数护栏。
+			//
+			// `instance.rounds` 恰好等于 `maxRounds` 是首次撞线，大于才是「收尾轮之后又被重入」。
+			const isLastCall = instance.rounds === limits.maxRounds;
+			if (instance.rounds > limits.maxRounds) {
+				nextTrigger = await this.endPath(instance, `[轮数用尽] 已达 ${limits.maxRounds} 轮上限。已完成部分见此前消息；未完成项需用户决定是否继续。`, { forced: true });
+				return;
+			}
+			// 收尾轮在界面上要留痕，否则用户只看到模型突然不动手了。这条是 uiOnly：只给投影看，`toLlmMessages` 会滤掉它，模型看不到、也不会被算进上下文用量。
+			if (isLastCall) {
+				const noticeText = ROUNDS_LAST_CALL_STRIP_TOOLS
+					? `[轮数用尽] agentLoop 达到 ${limits.maxRounds} 轮上限，最后一轮工具已没收。`
+					: `[轮数用尽] agentLoop 达到 ${limits.maxRounds} 轮上限。`;
+				const notice = noticeEntry(noticeText);
+				instance.messages.push(notice);
+				instance.lastUpdatedAt = now();
+				this.persist();
+				this.emitStream({ type: 'message_appended', agentInstanceId, entry: notice });
 			}
 
 			const def = this.getAgentDefinitionByInstance(instance);
 			// 收尾轮不给工具：手上没有工具，它就只能输出文本 —— 也就只能交代，不可能又开工一轮
-			const lastCall = instance.messages.some((m) => m.role === 'system' && m.content === BUDGET_LAST_CALL);
-			const tools = lastCall ? [] : getToolsForAgentInstance(instance, def, this.mode, this.safety);
+			const tools = isLastCall && ROUNDS_LAST_CALL_STRIP_TOOLS ? [] : getToolsForAgentInstance(instance, def, this.mode, this.safety);
 
 			const systemPrompt = this.buildSystemPrompt(instance, tools);
 			// 空 prompt → 不下发 system message（「空」模式的 prompt.md 就是空的）
@@ -800,6 +813,12 @@ export class AgentRunner {
 			const requireReason = def.ability.requireReason !== false;
 			const llmTools = toLlmTools(tools, requireReason);
 
+			// ⭐ 上下文压缩的**系统强行触发点**（预留，尚未实现）：
+			//    将来在拼本次请求之前，若用量越过 ctxWarnAtRemaining3，就在这里另起一次独立 LLM 调用
+			//    生成压缩正文，再用 `def.compressResultPrompt` 顶替首句提示词重建消息列表。
+			//    与模型自主调用 compress_context 的区别见 tools/core.ts 的锚点；此处暂不接线，
+			//    `buildPromptContext` 也不传 contextUsage，所以 ctx* 电平目前全灭。
+			//
 			// 动态状态：渲染 prompt.state.md，非空则拼入本次 LLM 请求尾部（不写入 instance.messages）
 			const promptCtx = this.buildPromptContext(instance, tools);
 			const { content: stateContent, snapshot } = renderStatePrompt(promptCtx);
@@ -807,6 +826,10 @@ export class AgentRunner {
 			// 工作模式由模板自己决定落点（prompt.md 或 prompt.state.md），基座不再单独追加强度消息。
 			if (stateContent.trim()) {
 				llmMessages.push({ role: 'system', content: stateContent });
+			}
+			// ⭐ 收尾轮的交代要求：与 state.md 同位置，**只拼进本次请求尾部、不写入 instance.messages**，随轮次生灭（收尾轮才发一次）
+			if (isLastCall && ROUNDS_LAST_CALL_TAIL_PROMPT) {
+				llmMessages.push({ role: 'system', content: ROUNDS_LAST_CALL_TAIL_PROMPT });
 			}
 			// ⭐ 后台任务：结束通知 + 仍在跑的清单，一律走**尾部 system 消息**（不进首条 system，
 			//    否则每结束一个任务就炸掉整段提示词缓存）。发出去之后才清「待通知」标记。
@@ -1189,6 +1212,7 @@ export class AgentRunner {
 			title,
 			task,
 			parentConversationId: this.conversationId,
+			parentAgentInstanceId: parent.agentInstanceId,
 			depthOffset: parent.depth + 1,
 			modeId: this.mode.id,
 			vars: snapshot(this.vars),
@@ -1258,6 +1282,7 @@ export class AgentRunner {
 			childConversationId: link.childConversationId,
 			userMessage: followUp ? `[来自父 Agent 的任务]\n${followUp}` : '[来自父 Agent] 请基于已有工作记录继续，完成此前的任务。',
 			wakeUp: true,
+			parentAgentInstanceId: parent.agentInstanceId,
 			depthOffset: parent.depth + 1,
 			modeId: this.mode.id,
 			vars: snapshot(this.vars),
@@ -1518,14 +1543,12 @@ export class AgentRunner {
 	private async endPath(instance: AgentInstance, summary: string, opts: { forced?: boolean } = {}): Promise<'reflection' | null> {
 		const hadSummary = !!summary.trim();
 		const hasReflectPrompt = resolveReflectionPrompt(this.mode, this.getAgentDefinitionByInstance(instance));
-		// ⚠️ 预算已经进告警区就不反思了：这时候再开一轮只会把「收尾」搅成「返工」，
+		// ⚠️ 已经进了任一档轮数告警区就不反思了：这时候再开一轮只会把「收尾」搅成「返工」，
 		//    而且反思本身要烧一轮完整的历史。同理，被中止的 run 不反思。
-		const limits = this.getModeLimits();
-		const inBudgetWarning =
-			this.ctx.budget.spent > limits.totalRounds - limits.warnAtRemaining ||
-			instance.rounds > limits.agentInstanceRounds - limits.warnAtRemaining;
+		const { maxRounds, limits: modeLimits } = this.getModeLimits();
+		const inRoundsWarning = roundsWarnLevel(modeLimits, Math.max(0, maxRounds - instance.rounds)) > 0;
 		const canReflect =
-			hadSummary && hasReflectPrompt && !opts.forced && !inBudgetWarning &&
+			hadSummary && hasReflectPrompt && !opts.forced && !inRoundsWarning &&
 			instance.reflectionsRemaining > 0 && !this.aborted;
 
 		if (canReflect) {
@@ -1818,25 +1841,22 @@ export class AgentRunner {
 		const unfinished = children.filter((c) => c.status === 'pending' || c.status === 'interrupted' || c.status === 'running');
 
 		const limits = this.getModeLimits();
-		const totalLeft = limits.totalRounds - this.ctx.budget.spent;
-		const agentInstanceLeft = limits.agentInstanceRounds - instance.rounds;
-		const warn = totalLeft <= limits.warnAtRemaining || agentInstanceLeft <= limits.warnAtRemaining;
-		const exhausted = totalLeft <= 0 || agentInstanceLeft <= 0;
 
 		return {
 			agentInstance: instance,
 			def,
 			mode: this.mode,
 			params: this.vars,
+			maxRounds: limits.maxRounds,
 			basePrompt: settings.basePrompt ?? '',
 			runningDir: this.runningDir,
 			conversationDir: ensureConversationDir(this.conversationId),
 			safety: this.safety,
 			tools: tools.map((t) => ({ name: t.name, description: t.description })),
+			// 子会话的 task 就是父 Agent 下发的任务原文（首条 user 消息）；根会话由 isSubAgent 挡掉，不重复进 system prompt
 			parentPrompt: instance.task,
 			childAgentInstances: children,
 			unfinishedAgentInstances: unfinished,
-			budget: { totalLeft, agentInstanceLeft, warn, exhausted, total: limits.totalRounds, spent: this.ctx.budget.spent },
 			depthExhausted: instance.depth >= this.mode.maxDepth,
 			todoList: this.ctx.todoList,
 			backgroundTasks: this.ctx.backgroundTasks ?? [],
@@ -1954,7 +1974,6 @@ function emptyCtx(conversationId: string, modeId: string): AgentCtx {
 		childLinks: [],
 		events: [],
 		todoList: '',
-		budget: { total: 200, spent: 0 },
 		backgroundTasks: [],
 		createdAt: timestamp,
 		updatedAt: timestamp,

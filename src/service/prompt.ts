@@ -20,7 +20,7 @@
    ========================================================================== */
 
 import { join } from 'node:path';
-import type { AgentDefinition, AgentInstance, BackgroundTask, ModeDefinition, ToolSafety } from '@shared/agent';
+import type { AgentDefinition, AgentInstance, BackgroundTask, ModeDefinition, ModeLimits, ToolSafety } from '@shared/agent';
 import { isReadonlySafety } from './safety';
 
 // #region 模板引擎
@@ -247,6 +247,8 @@ export interface PromptContext {
 	basePrompt: string;
 	/** 本次 run 生效的模式参数（Composer 动态表单 → 覆盖 mode.json 的 params） */
 	params?: Record<string, unknown>;
+	/** 本次 run 的轮数上限（`limits.maxRounds` 插值后的值，由 Runner 传入） */
+	maxRounds: number;
 	/**
 	 * 工作目录（文件相对路径的基准 + shell 的 cwd）。
 	 * 用户选了文件夹就是那个；没选时 = 本会话的临时工作空间（`conversationDir/workspace`），
@@ -259,14 +261,18 @@ export interface PromptContext {
 	conversationDir?: string;
 	/** 该实例实际可见的工具（已按白名单过滤） */
 	tools: PromptToolInfo[];
-	/** 父 Agent 传入的提示词（task + 可能的 followUp） */
+	/** 父 Agent 下发的任务（子会话根实例才有；`task` 里已含 `[来自父 Agent 的任务]` 前缀） */
 	parentPrompt?: string;
 	/** 该实例的完整子实例名册（有子时才有） */
 	childAgentInstances?: AgentInstance[];
 	/** 尚未完成的子实例 */
 	unfinishedAgentInstances?: AgentInstance[];
-	/** 循环预算剩余（外加总额与已用量，供「过半提醒」用） */
-	budget?: { totalLeft: number; agentInstanceLeft: number; warn: boolean; exhausted: boolean; total?: number; spent?: number };
+	/**
+	 * 本会话当前上下文占用比例（0~1）。
+	 * ⚠️ 上下文压缩功能尚未上线：Runner 暂不传这个值，相关 `ctx*` 变量按 0 计算、所有 `ctxWarn<N>` 全灭。
+	 * 这里先把入口留好，将来由 Runner 从用量账本算出真值填入，模板一行都不用改。
+	 */
+	contextUsage?: number;
 	/** 委托是否已达最大深度 */
 	depthExhausted?: boolean;
 	todoList?: string;
@@ -362,34 +368,99 @@ function childEntry(agentInstance: AgentInstance): Record<string, unknown> {
 	};
 }
 
+/** 一条警告阈值：档位号 N 与它对应的「剩余量」门槛 */
+interface WarnThreshold {
+	level: number;
+	atRemaining: number;
+}
+
+/**
+ * 从 `mode.limits` 里扫出某一组警告阈值。
+ *
+ * 键名是开放集合：`roundsWarnAtRemaining1/2/3/4…` 或 `ctxWarnAtRemaining1/2/3/4…`，
+ * 后缀数字就是档位号，**数字越高余量越少**。用键名扫描而不是写死三档，是为了让模式作者
+ * 想加一档时只改 mode.json，不用回来改代码；解析不到的引用（`"[foo]"` 还留在字段里）直接跳过。
+ */
+function readWarnThresholds(limits: ModeLimits | undefined, prefix: 'roundsWarnAtRemaining' | 'ctxWarnAtRemaining'): WarnThreshold[] {
+	const pattern = new RegExp(`^${prefix}(\\d+)$`);
+	const out: WarnThreshold[] = [];
+	for (const [key, raw] of Object.entries(limits ?? {})) {
+		const match = pattern.exec(key);
+		if (!match || raw === undefined || raw === null || raw === '') continue;
+		const atRemaining = Number(raw);
+		if (!Number.isFinite(atRemaining)) continue;
+		out.push({ level: Number(match[1]), atRemaining });
+	}
+	return out.sort((a, b) => a.level - b.level);
+}
+
+/**
+ * 算出当前该亮的**唯一**一档（0 = 还没进警告区）。
+ *
+ * 命中条件是「剩余量 <= 该档阈值」，所以余量越少命中的档越多；这时取**档位号最大**的，
+ * 低档全部压灭 —— 三段文案是递进关系，同时出现会自相矛盾。
+ */
+function activeWarnLevel(remaining: number, thresholds: WarnThreshold[]): number {
+	let active = 0;
+	for (const threshold of thresholds) {
+		if (remaining <= threshold.atRemaining && threshold.level > active) active = threshold.level;
+	}
+	return active;
+}
+
+/** 给模板读的电平量：配置里出现的每一档都给一个布尔值，只有命中档为 true */
+function warnFlags(varPrefix: 'roundsWarn' | 'ctxWarn', active: number, thresholds: WarnThreshold[]): Record<string, boolean> {
+	const flags: Record<string, boolean> = {};
+	for (const threshold of thresholds) flags[`${varPrefix}${threshold.level}`] = threshold.level === active;
+	return flags;
+}
+
+/** 供 Runner 判断「是否已在警告区」（结束路径要不要压掉反思）。模板不直接用它。 */
+export function roundsWarnLevel(limits: ModeLimits | undefined, roundsRemaining: number): number {
+	return activeWarnLevel(roundsRemaining, readWarnThresholds(limits, 'roundsWarnAtRemaining'));
+}
+
 /**
  * 模板里可见的**全部**变量 —— 这是提示词与运行时之间唯一的接口。
  * 加变量只改这里，md 里用不用由模板作者决定。
  *
- * | 变量 | 说明 |
- * | --- | --- |
+ * 按「会不会每轮变」分组，同时也是模板里建议的书写顺序：
+ * A 组一次 run 内不变，写进 `prompt.md` 不会破坏缓存前缀；
+ * B 组每轮都变，**只能**写进 `prompt.state.md`（拼在请求尾部、不进 messages）。
+ *
+ * ── A. 身份 / 位置 / 环境（稳定） ──────────────────────────────
  * | `agentId` `agentName` `agentInstanceId` | 本实例是谁 |
  * | `modeId` `modeName` `depth` `maxDepth` | 所处模式与层级 |
- * | `isRoot` `isSubAgent` `parentAgentInstanceId` | 树上位置（根实例没有父任务） |
- * | `platform` `shell` `time` | 运行环境 |
- * | `runningDir` `workspaceDir` `docsDir` `tmpDir` | 工作目录（用户选的；没选时 = 临时工作空间）、临时工作空间（会话里的 workspace）与其建议子目录 |
- * | `conversationDir` `backupsDir` | 会话目录（**内务区**：ctx.json / 日志）与删除兜底目录；`conversationDir` 缺省时相关变量为空串 |
- * | `mtgBinaryDir` | MTG 自己的安装目录（**不是**模型的工作区，写盘别往这儿） |
- * | `basePrompt` | 基座提示词正文（**模板里不写这个占位符就不会出现在 system prompt 里**） |
- * | `parentPrompt` `hasParentPrompt` | 父 Agent 下发的任务 |
- * | `tools` `hasTools` `hasTool` | 工具清单（`hasTool.delegate` / `hasTool.shell` …） |
+ * | `isRoot` `isSubAgent` `parentAgentInstanceId` | 树上位置（根实例没有父实例） |
+ * | `platform` `shell` `time` | 运行环境（`time` 每次渲染都变，别放进 system prompt） |
+ * | `runningDir` `workspaceDir` `docsDir` `tmpDir` | 工作目录、临时工作空间与建议子目录 |
+ * | `conversationDir` `backupsDir` `mtgBinaryDir` | 内务区、删除兜底目录、MTG 安装目录；`conversationDir` 缺省时相关变量为空串 |
+ * | `safety` `safetyReadOnly` `safetyShellReview` `readOnly` | 工具安全性档位 |
+ * | `basePrompt` | 基座提示词（模板里不写这个占位符就不会出现在 system prompt 里） |
+ * | `parentPrompt` `hasParentPrompt` | 父 Agent 下发的任务（子实例才有） |
+ * | `tools` `hasTools` `hasTool` | 工具清单与 `hasTool.delegate` / `hasTool.shell` 之类的开关 |
  * | `delegatableAgents` `canDelegate` `depthExhausted` | 委托能力 |
- * | `todoList` `hasTodoList` `todoListEnabled` | 待办清单 |
- * | `children` `hasChildren` | 子实例名册 |
- * | `unfinished` `hasUnfinished` | 尚未完成的子实例（含 `interruptReason`） |
- * | `hasBudget` `budgetTotalLeft` `budgetAgentInstanceLeft` `budgetWarn` `budgetExhausted` | 循环预算（**硬限制**，正常流程用不到） |
- * | `rounds` `softRounds` `softCheckpoint` | 本实例已跑轮数与**软收尾点**（到了就提醒收尾，不强制） |
  * | `mcpSection` `hasMcp` | MCP 外部工具说明 |
- * | `backgroundTasks` `hasBackgroundTasks` `runningBackgroundTasks` `endedBackgroundTasks` | 后台任务（含已结束的；结束通知在 Runner 里拼尾部 system 消息） |
- * | `params` `mode.<var>` `<var>` | 模式参数（mode.json 的 `params` 被 Composer 表单覆盖后的结果，三种写法等价；平铺时内置变量优先） |
+ *
+ * ── B. 每轮变化的运行状态（只放 state.md） ─────────────────────
+ * | `todoList` `hasTodoList` `todoListEnabled` | 待办清单 |
+ * | `children` `hasChildren` `unfinished` `hasUnfinished` | 子实例名册与尚未完成的子实例（含 `interruptReason`） |
+ * | `backgroundTasks` `hasBackgroundTasks` `runningBackgroundTasks` `endedBackgroundTasks` | 后台任务（含已结束的；结束通知由 Runner 另拼尾部 system 消息） |
+ * | `maxRounds` `rounds` `roundsRemaining` | 轮数上限、已跑轮数、剩余轮数 |
+ * | `roundsWarn1` … `roundsWarnN` | 剩余轮数警告**电平**，互斥，只亮最高一档 |
+ * | `ctxUsage` `ctxUsagePercent` `ctxRemaining` `ctxRemainingPercent` | 上下文用量（0~1 / 0~100）；压缩功能未上线时按 0 处理 |
+ * | `ctxWarn1` … `ctxWarnN` | 剩余上下文警告**电平**，互斥；用量未知时全灭 |
+ *
+ * ── C. 模式参数与自动派生 ────────────────────────────────────
+ * | `params` `mode.<var>` `<var>` | 模式参数三种等价写法；平铺时内置变量优先 |
+ * | `stateChanged.<var>` | **边沿**量，只在值跟上轮不同时为真；判断「当前是什么状态」一律用上面的电平量 |
  *
  * `children` / `unfinished` 的每一项：`agentInstanceId` `agentId` `agentName` `depth`
  * `status` `statusLabel` `taskLine` `interruptReason`。
+ *
+ * ⚠️ 档位号 N 由 `limits` 里 `roundsWarnAtRemaining<N>` / `ctxWarnAtRemaining<N>` 的键名决定
+ *    （1、2、3、4…都行），数字越高余量越少。命中条件「剩余量 <= 该档阈值」，
+ *    同时命中多档时只亮档位号最大的那档；没配置的档位不会出现在作用域里。
  */
 export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 	const agentInstance = ctx.agentInstance;
@@ -399,7 +470,6 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 		.map((id) => ({ id, name: ctx.mode.agents[id].name }));
 	const children = (ctx.childAgentInstances ?? []).map(childEntry);
 	const unfinished = (ctx.unfinishedAgentInstances ?? []).map(childEntry);
-	const budget = ctx.budget;
 	const todoList = (ctx.todoList ?? '').trim();
 	const backgroundTasks = (ctx.backgroundTasks ?? []).map((t) => ({
 		id: t.id,
@@ -415,11 +485,24 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 	const endedBackgroundTasks = backgroundTasks.filter((t) => t.status !== 'running');
 	const mcpSection = (ctx.mcpSection ?? '').trim();
 	const isSubAgent = !!agentInstance.parentAgentInstanceId;
-	// ⭐ 软收尾点：hard 预算（totalRounds / agentInstanceRounds）是**防死循环的硬限制**，取值远高于真实任务的
-	//   用量（实测 8~29 轮 vs 上限 30~48），所以基于预算的告警在正常流程里永远轮不到触发，压不住尾巴。
-	//   这里另给一条**按轮数**的软提醒：跑到 `softRounds` 轮喊一次收尾（0 = 不启用）。
-	//   ⚠️ 从 ctx.params 直接取：作用域里内置变量优先，写死在字面量里会被 params 覆盖不掉。
-	const softRounds = Number((ctx.params as Record<string, unknown> | undefined)?.softRounds ?? 0) || 0;
+
+	// ⭐ 轮数：一道上限、一个剩余量、一组互斥的警告电平。子 Agent 在独立 conversation 里跑，
+	//   它的轮数不进本会话的账，所以这里只需要 `instance.rounds`，不再有「本实例 / 总计」两套口径。
+	const maxRounds = ctx.maxRounds;
+	const roundsRemaining = Math.max(0, maxRounds - agentInstance.rounds);
+	const roundsThresholds = readWarnThresholds(ctx.mode.limits, 'roundsWarnAtRemaining');
+	const roundsFlags = warnFlags('roundsWarn', activeWarnLevel(roundsRemaining, roundsThresholds), roundsThresholds);
+
+	// ⭐ 上下文用量：比例与百分比两套写法，外加一组互斥的警告电平。
+	// ⚠️ 压缩功能还没上线，Runner 暂时不传 contextUsage：此时各电平全灭、用量按 0 记，
+	//   模板里那几段提醒不会误触发。等 Runner 能算出真值，这里一行都不用改。
+	const ctxUsageKnown = typeof ctx.contextUsage === 'number' && Number.isFinite(ctx.contextUsage);
+	const ctxUsage = ctxUsageKnown ? Math.min(1, Math.max(0, ctx.contextUsage as number)) : 0;
+	const ctxRemaining = 1 - ctxUsage;
+	const ctxThresholds = readWarnThresholds(ctx.mode.limits, 'ctxWarnAtRemaining');
+	const ctxActive = ctxUsageKnown ? activeWarnLevel(ctxRemaining, ctxThresholds) : 0;
+	const ctxFlags = warnFlags('ctxWarn', ctxActive, ctxThresholds);
+
 	// 根实例的 task 就是用户的原话（由 messages 里的 user 消息承载），不在 system prompt 里重复
 	const parentPrompt = isSubAgent ? (ctx.parentPrompt ?? agentInstance.task ?? '').trim() : '';
 
@@ -435,7 +518,6 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 		isRoot: !isSubAgent,
 		isSubAgent,
 		parentAgentInstanceId: agentInstance.parentAgentInstanceId ?? '',
-		rounds: agentInstance.rounds,
 
 		// 运行环境
 		platform: platformLabel(),
@@ -490,21 +572,18 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 		unfinished,
 		hasUnfinished: unfinished.length > 0,
 
-		// 循环预算
-		hasBudget: !!budget,
-		budgetTotalLeft: budget?.totalLeft ?? 0,
-		budgetAgentInstanceLeft: budget?.agentInstanceLeft ?? 0,
-		budgetTotal: budget?.total ?? 0,
-		budgetSpent: budget?.spent ?? 0,
-		budgetWarn: !!budget?.warn,
-		budgetExhausted: !!budget?.exhausted,
-		// 「过半」是**电平**量（已用 ≥ 一半 且还没进告警区）—— 用来在任务中段提醒一次，
-		// 而不是只在最后几轮才喊收尾。budgetWarn 时它自然为假，两块不会同时出现。
-		budgetHalf: !!budget && !budget.warn && !budget.exhausted && !!budget.total && (budget.spent ?? 0) >= budget.total / 2,
+		// 轮数（都随轮变化，只属于 prompt.state.md）
+		maxRounds,
+		rounds: agentInstance.rounds,
+		roundsRemaining,
+		...roundsFlags,
 
-		// 软收尾点（**电平**量，跟 budgetHalf 一个用法：配合 stateChanged.softCheckpoint 只喊一次）
-		softRounds,
-		softCheckpoint: softRounds > 0 && agentInstance.rounds >= softRounds,
+		// 上下文用量（压缩功能未上线时恒为「未使用」，各电平全灭）
+		ctxUsage,
+		ctxUsagePercent: Math.round(ctxUsage * 100),
+		ctxRemaining,
+		ctxRemainingPercent: Math.round(ctxRemaining * 100),
+		...ctxFlags,
 
 		// MCP
 		mcpSection,
@@ -530,7 +609,7 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 	}
 
 	// stateChanged：把当前 scope 快照与上轮逐键比对，供 prompt.state.md 用 `{{#if stateChanged.xxx}}` 消费。
-	// **边沿语义**：只在值跟上轮不同时为真 —— 模板里判断「当前是什么状态」要用 `budgetWarn` / `hasTodoList`
+	// **边沿语义**：只在值跟上轮不同时为真 —— 模板里判断「当前是什么状态」要用 `roundsWarn1` / `hasTodoList`
 	// 这类电平变量，别用 stateChanged。这里不提供 any：各块自己判断要不要出现，全都不出现时
 	// renderStatePrompt 渲染出空串，调用方自然就不拼这条消息。
 	const currentSnap: Record<string, string> = {};
@@ -557,12 +636,8 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 // #region 主入口
 
 /**
- * 渲染某个实例的 system prompt：**模板就是该 Agent 的 `prompt.md`**。
+ * 渲染某个实例的**头部** system prompt：**模板就是该 Agent 的 `prompt.md`**。
  * 返回空串时调用方**不应下发 system message**（「空」模式的 prompt.md 就是空的）。
- *
- * ⚠️ 这份内容就是缓存前缀的第二层：同一个实例里**必须逐字节稳定**。
- * 所以模板里不许出现 `{{time}}` / `{{rounds}}` / `{{budget*}}` 这类每轮都变的变量 ——
- * 它们属于 `prompt.state.md`（尾部），写在这里等于每轮把整段历史重算一次。
  */
 export function renderSystemPrompt(ctx: PromptContext): string {
 	const template = ctx.def.prompt ?? '';
@@ -592,7 +667,7 @@ export function renderStatePrompt(ctx: PromptContext): { content: string; snapsh
  * 发给 LLM，文件里的 `{{!-- --}}` / `{{#if ...}}` 全都没渲染就进了模型。反思提示词与 system /
  * state 一样是模板，必须走同一套 `renderTemplate` + `tidyTemplateText`。
  *
- * 它复用 `buildPromptScope(ctx)`，所以模板里能读到 `{{ rounds }}` / `{{ budgetWarn }}` 等；
+ * 它复用 `buildPromptScope(ctx)`，所以模板里能读到 `{{ rounds }}` / `{{ roundsWarn1 }}` 等；
  * 但反思是**一次性的独立请求**，不写进 instance.messages，不影响缓存前缀。
  */
 export function renderReflectionPrompt(ctx: PromptContext, template: string): string {

@@ -27,6 +27,8 @@ import { collectParamRefs, knownParamNames } from '@shared/modeParams';
 const REFLECTION_FILE = 'reflection.md';
 /** 会话标题汇总提示词的文件名：模式目录放一份就只覆盖该模式，插件目录那份是全插件默认 */
 const TITLE_FILE = 'title.md';
+/** 上下文压缩结果提示词的文件名（功能预留，目前只读入、运行时不消费） */
+const COMPRESS_RESULT_FILE = 'compressResult.md';
 
 // #region 类型
 
@@ -397,6 +399,12 @@ function loadAgentDefinition(agentDir: string, errors: PluginLoadError[], ctx: {
 	const statePromptPath = join(agentDir, statePromptFile);
 	const statePrompt = existsSync(statePromptPath) ? readText(statePromptPath) ?? '' : '';
 
+	// 上下文压缩结果提示词（**功能预留**）：跟 statePrompt 一样只读入占位，运行时没有任何调用方。
+	// 将来压缩后它会作为「会话已压缩」提示与新正文一起重建消息列表，见 docs/架构-Agent编排.md。
+	const compressResultPromptFile = raw.compressResultPromptFile ?? COMPRESS_RESULT_FILE;
+	const compressResultPromptPath = join(agentDir, compressResultPromptFile);
+	const compressResultPrompt = existsSync(compressResultPromptPath) ? readText(compressResultPromptPath) ?? '' : '';
+
 	const ability: AbilityPolicy = raw.ability ?? {};
 	// 工具名校验：只 warn（可能是留给其他插件的动态工具 / MCP）
 	// ⚠️ 必须是数组才校验：`allow` 可以写成模式参数引用 `"[mode.writeTools]"`（加载期还是字符串，
@@ -429,6 +437,8 @@ function loadAgentDefinition(agentDir: string, errors: PluginLoadError[], ctx: {
 		reflectionPrompt,
 		statePromptFile,
 		statePrompt,
+		compressResultPromptFile,
+		compressResultPrompt,
 	};
 }
 
@@ -574,7 +584,7 @@ export function saveModeJson(modeId: string, jsonText: string): { ok: boolean; e
 		return { ok: false, error: `rootAgent 指向的 agent 不存在：${raw.rootAgent}/agent.json` };
 	}
 	if (raw.limits !== undefined && (!raw.limits || typeof raw.limits !== 'object' || Array.isArray(raw.limits))) {
-		return { ok: false, error: 'limits 必须是对象，形如 {"totalRounds":45,"agentInstanceRounds":15,"warnAtRemaining":3}' };
+		return { ok: false, error: 'limits 必须是对象，形如 {"maxRounds":30,"roundsWarnAtRemaining1":15,"roundsWarnAtRemaining2":1,"roundsWarnAtRemaining3":0}' };
 	}
 	if (raw.todoList !== undefined && (!raw.todoList || typeof raw.todoList !== 'object' || Array.isArray(raw.todoList))) {
 		return { ok: false, error: 'todoList 必须是对象，形如 {"enabled":true,"writable":true}' };

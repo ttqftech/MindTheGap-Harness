@@ -1153,7 +1153,7 @@ export const actions = {
 		const option = form.find((c) => c.key === key)?.options.find((o) => sameParamValue(o.value, value));
 		const controlKeys = new Set(form.map((c) => c.key));
 		const next: Record<string, ParamValue> = { ...(state.chatConfig.modeParams[modeId] ?? {}), [key]: value };
-		// 只落「有控件的 key」：没有控件的变量（totalRounds 之类）每次读的时候由选项 vars 现算，存下来只会变成改配置后的陈旧值
+		// 只落「有控件的 key」：没有控件的变量（maxRounds 之类）每次读的时候由选项 vars 现算，存下来只会变成改配置后的陈旧值
 		for (const [k, v] of Object.entries(option?.vars ?? {})) {
 			if (k !== key && controlKeys.has(k)) next[k] = v;
 		}

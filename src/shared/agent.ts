@@ -53,6 +53,10 @@ export interface AgentDefinition {
 	statePromptFile?: string;
 	/** 由加载器读入的动态状态模板内容（没有文件时为空串） */
 	statePrompt?: string;
+	/** 上下文压缩结果提示词文件名（相对 agent 目录，默认 `compressResult.md`）。**功能预留，未实现** */
+	compressResultPromptFile?: string;
+	/** 由加载器读入的压缩结果提示词内容（没有文件时为空串）。**功能预留，运行时不消费** */
+	compressResultPrompt?: string;
 }
 
 /**
@@ -71,7 +75,7 @@ export interface ModeParamOption {
 	description?: string;
 	/**
 	 * 选中该项时**额外**覆盖的变量 —— 「一个参数影响多处」就靠它：
-	 * 例如「强度 = ultracode」顺带把 `r`（反思次数）、`totalRounds` 一起顶掉。
+	 * 例如「强度 = ultracode」顺带把 `r`（反思次数）、`maxRounds` 一起顶掉。
 	 *
 	 * ⚠️ 用户手选过的变量不受它覆盖（见 `shared/modeParams.ts` 的两遍规则）。
 	 */
@@ -98,18 +102,23 @@ export interface ModeParamControl {
 }
 
 /**
- * 循环预算 —— mode.json 顶层 `limits`。
- * 三个字段都可不写，兜底值（1000 / 200 / 0）在 runner.getModeLimits() 里。
+ * 循环限制 —— mode.json 顶层 `limits`。全部字段都可不写，兜底值在 runner.getModeLimits() 里。
  *
- * ⚠️ 曾经有过 `subAgentInstanceRounds`（子 Agent 单独一道更紧的上限），2026-10-31 删掉：
- * 它当初是为了兜住弱模型（dots3）子 Agent 独自烧 30 轮的失控，代价是「同一个工序两套预算」，
- * 根实例与子 Agent 的价格观完全对不上。换到收敛正常的模型之后这个补丁是负资产 —— 弱模型应该
- * 整体降一档强度（少轮数 + 强反思），而不是给子 Agent 单开一个数。
+ * 子 Agent 外包给独立 conversation 之后，一个 ctx 里只有根实例一件事在跑：
+ * 子 Agent 的轮数记在它自己的会话里，不会吃掉本会话的额度。所以这里**只留一道轮数上限**，
+ * 不再区分「总轮数」与「单实例轮数」，也不再单独维护一个 ctx 级的消耗计数。
+ *
+ * 警告改成分档电平，键名成对出现（N 是档位号，数字越大余量越少、越紧急）：
+ *   - `roundsWarnAtRemaining<N>`：剩余轮数 ≤ 该值时进入第 N 档；
+ *   - `ctxWarnAtRemaining<N>`：剩余上下文比例（0~1）≤ 该值时进入第 N 档。
+ * 档位数开放（1/2/3/4…），运行时扫描键名生成互斥的 `roundsWarn<N>` / `ctxWarn<N>` 电平量，
+ * 同一时刻只亮满足条件的**最高**一档。档位阈值建议按档位号递减，与「数字越高余量越少」对齐。
  */
 export interface ModeLimits {
-	totalRounds?: number;			// 一次 run 的总循环上限
-	agentInstanceRounds?: number;	// 单个实例（根 / 子一视同仁）的循环上限
-	warnAtRemaining?: number;		// 剩余多少次时开始注入告警提示词
+	/** 一次 run 的循环轮数上限（本会话根实例的 agentLoop 轮数） */
+	maxRounds?: number;
+	[key: `roundsWarnAtRemaining${number}`]: number | undefined;
+	[key: `ctxWarnAtRemaining${number}`]: number | undefined;
 }
 
 /**
@@ -520,6 +529,7 @@ export interface AgentInstance {
 	modeId: string;
 	agentId: string;
 	agentName: string;			// 展示名冗余，避免每次都查定义
+	/** 委托出本会话的父实例 id（跨会话引用，由 `AgentRunRequest.parentAgentInstanceId` 写入子会话根实例）；普通会话没有 */
 	parentAgentInstanceId?: string;
 	depth: number;				// 根 = 0
 	status: AgentInstanceStatus;
@@ -557,13 +567,6 @@ export interface AgentInstance {
 	interruptReason?: string;
 	/** 动态状态快照：key → 上次序列化值，用于 buildPromptScope 计算 stateChanged */
 	stateSnapshot?: Record<string, string>;
-}
-
-export interface RunBudget {
-	/** 本轮 run 的总轮数上限 */
-	total: number;
-	/** 已消耗（含全部子实例） */
-	spent: number;
 }
 
 /**
@@ -623,8 +626,6 @@ export interface AgentCtx {
 	events: AgentEvent[];
 	/** 待办清单（纯文本，checkbox 行） */
 	todoList: string;
-	/** 本轮 run 的循环预算。每次 POST /api/agent/run 重置 */
-	budget: RunBudget;
 	/** 后台任务（本会话的所有常驻进程，含已结束的；进程本体在 Service 内存里） */
 	backgroundTasks?: BackgroundTask[];
 	createdAt: number;
@@ -803,6 +804,13 @@ export interface AgentRunRequest {
 	 * 用户直接在子会话里发言时不带它 → depth 归 0，子 Agent 又能往下委托一层。
 	 */
 	depthOffset?: number;
+	/**
+	 * 委托出这个子会话的父实例 id（**后端内部字段**，与 depthOffset 成对）。
+	 * 子 Agent 外包给 conversation 之后，父子关系挂在子会话的根实例上：
+	 * 提示词作用域据此算出 `isSubAgent` / `parentPrompt`，会话标题取首句时也据此排序。
+	 * 普通会话不带它 → 根实例没有父实例。
+	 */
+	parentAgentInstanceId?: string;
 }
 
 /** ask_user 中单个问题的定义 */
@@ -987,7 +995,7 @@ export interface ChatConfig {
 
 /** 聊天配置的兜底值（老会话缺 chatConfig、或 Service 还没连上时用） */
 export const DEFAULT_CHAT_CONFIG: ChatConfig = {
-	modeId: 'code',
+	modeId: 'empty',
 	standardModel: null,
 	economyModel: null,
 	thinkingLevels: {},
