@@ -432,6 +432,19 @@ export function startHttpServer(options: { channel?: string } = {}) {
 				return;
 			}
 
+			// 用户手动触发上下文压缩：会话空闲时的一次独立 LLM 调用，走与普通 run 相同的 SSE 生命周期
+			if (req.method === 'POST' && path === '/api/agent/compress') {
+				const body = await readBody(req);
+				const { conversationId } = JSON.parse(body || '{}') as { conversationId?: string };
+				if (!conversationId) {
+					sendJson(res, 400, { ok: false, error: '缺少 conversationId' });
+					return;
+				}
+				const result = runManager.compressConversation(conversationId);
+				sendJson(res, result.ok ? 200 : 400, result);
+				return;
+			}
+
 			// SSE 流式订阅
 			if (req.method === 'GET' && path === '/api/agent/stream') {
 				const conversationId = url.searchParams.get('conversationId') ?? '';

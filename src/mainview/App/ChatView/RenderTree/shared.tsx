@@ -74,10 +74,25 @@ export const TOOL_OUTPUT_LIMIT = 8000;
 export const PURPOSE_LABEL: Record<string, string> = {
 	agent_loop: '主循环',
 	reflection: '反思',
+	context_compress: '上下文压缩',
 	ask_child: '询问子 Agent',
 	web_rank: '搜索结果打分',
 	safety_review: '工具安全审查',
 	other: '其他',
+};
+
+/** 谁触发了这次上下文压缩（压缩块头部的小标记） */
+export const COMPRESS_TRIGGER_LABEL: Record<string, string> = {
+	tool: 'LLM 调用',
+	force: '强制压缩',
+	manual: '用户主动',
+};
+
+/** 触发标记的悬浮说明：短标签说不清「谁下的令」，这里补一句 */
+export const COMPRESS_TRIGGER_HINT: Record<string, string> = {
+	tool: '模型在系统提示允许时自主调用了 compress_context 工具',
+	force: '上下文用量越过 agent.json 的 forceCompressContextAtRemaining，由 agentLoop 强制触发',
+	manual: '用户在输入框工具栏点了「压缩上下文」按钮',
 };
 
 /** 实例状态 → 中文标签 */

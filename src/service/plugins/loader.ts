@@ -27,7 +27,9 @@ import { collectParamRefs, knownParamNames } from '@shared/modeParams';
 const REFLECTION_FILE = 'reflection.md';
 /** 会话标题汇总提示词的文件名：模式目录放一份就只覆盖该模式，插件目录那份是全插件默认 */
 const TITLE_FILE = 'title.md';
-/** 上下文压缩结果提示词的文件名（功能预留，目前只读入、运行时不消费） */
+/** 上下文压缩系统提示词的文件名（压缩那次独立 LLM 请求的 system） */
+const COMPRESS_FILE = 'compress.md';
+/** 压缩后的首条 user 消息模板文件名 */
 const COMPRESS_RESULT_FILE = 'compressResult.md';
 
 // #region 类型
@@ -399,8 +401,11 @@ function loadAgentDefinition(agentDir: string, errors: PluginLoadError[], ctx: {
 	const statePromptPath = join(agentDir, statePromptFile);
 	const statePrompt = existsSync(statePromptPath) ? readText(statePromptPath) ?? '' : '';
 
-	// 上下文压缩结果提示词（**功能预留**）：跟 statePrompt 一样只读入占位，运行时没有任何调用方。
-	// 将来压缩后它会作为「会话已压缩」提示与新正文一起重建消息列表，见 docs/架构-Agent编排.md。
+	// 上下文压缩的两份模板：compress.md 给压缩请求当 system，compressResult.md 当重建后的首条 user。
+	// 文件不存在 = 该 Agent 不支持压缩（Runner 会跳过），所以这里只留空串、不给加载错误。
+	const compressPromptFile = raw.compressPromptFile ?? COMPRESS_FILE;
+	const compressPromptPath = join(agentDir, compressPromptFile);
+	const compressPrompt = existsSync(compressPromptPath) ? readText(compressPromptPath) ?? '' : '';
 	const compressResultPromptFile = raw.compressResultPromptFile ?? COMPRESS_RESULT_FILE;
 	const compressResultPromptPath = join(agentDir, compressResultPromptFile);
 	const compressResultPrompt = existsSync(compressResultPromptPath) ? readText(compressResultPromptPath) ?? '' : '';
@@ -437,8 +442,11 @@ function loadAgentDefinition(agentDir: string, errors: PluginLoadError[], ctx: {
 		reflectionPrompt,
 		statePromptFile,
 		statePrompt,
+		compressPromptFile,
+		compressPrompt,
 		compressResultPromptFile,
 		compressResultPrompt,
+		forceCompressContextAtRemaining: raw.forceCompressContextAtRemaining,
 	};
 }
 

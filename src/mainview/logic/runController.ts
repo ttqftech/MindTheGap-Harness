@@ -313,6 +313,34 @@ function applyEvent(draft: OverlayCtx, event: AgentStreamEvent): void {
 			refl.updatedAt = event.timestamp;
 			break;
 		}
+		case 'compress_start': {
+			// 压缩块先在 overlay 里占位，压缩 LLM 的边输出就往这同一条上追加；
+			// 落盘时后端的 message_appended 按 id 把完整条目（含 usages / compress 前缀）盖过来。
+			entryOf(instanceId, event.messageId, () => ({
+				id: event.messageId,
+				role: 'system',
+				content: '',
+				uiOnly: true,
+				kind: 'compress',
+				compress: { system: '', result: '', trigger: event.trigger },
+				updatedAt: event.timestamp,
+			}));
+			break;
+		}
+		case 'compress_chunk': {
+			const entry = entryOf(instanceId, event.messageId, () => ({
+				id: event.messageId,
+				role: 'system',
+				content: '',
+				uiOnly: true,
+				kind: 'compress',
+				compress: { system: '', result: '', trigger: 'manual' as const },
+				updatedAt: event.timestamp,
+			}));
+			entry.content += event.chunk;
+			entry.updatedAt = event.timestamp;
+			break;
+		}
 		case 'client_tool_call': {
 			// ask_user 挂起：tool_end 事件会带占位结果（含 structured.askUserStatus），不再需要额外消息
 			break;
@@ -411,14 +439,15 @@ const handleStreamEvent = (conversationId: string, event: AgentStreamEvent) => {
 //   endRun   —— 重拉 ctx（拿「已提交」的内容）+ 清空 overlay
 // 中间不重拉：§6 决定了「在飞」的内容不在 ctx 里，靠 overlay 呈现即可。
 
-const beginRun = async (conversationId: string, userMessage: string) => {
+/** `seedUser = false` 给手动压缩用：它没有用户发言，不该种一条空气泡 */
+const beginRun = async (conversationId: string, userMessage: string, seedUser = true) => {
 	// ⚠️ 订阅**跟着会话走**，不跟着视图走：这里只负责「这一轮」的订阅，
 	//   不清掉其它会话的订阅 —— 否则切到 B 时会把 A 的 SSE 也关掉，A 的在飞内容就彻底丢了。
 	runErrorActions.clear(conversationId);
 	overlayActions.clear(conversationId);
 	ctxPrimed.delete(conversationId);
 	// 清空之后立刻把用户这条消息摆上去：自己刚发的话不该等后端回话才出现
-	seedUserMessage(conversationId, userMessage);
+	if (seedUser) seedUserMessage(conversationId, userMessage);
 	streamTickActions.bump(conversationId);
 	actions.setConversationRunStatus(conversationId, 'running');
 	// ⚠️ 必须**等 SSE 连接真的建立**再返回：EventSource 建连要几百 ms，而调用方紧接着就发 run，后端在连接建立前发出的头几条事件（含 `agent_start`）不会重放，会永久丢失。
@@ -599,6 +628,26 @@ export async function stopRun(conversationId?: string): Promise<void> {
 	if (!target) return;
 	await agentBridge.cancelAgent(target);
 	await endRun(target);
+}
+
+/**
+ * 手动压缩上下文：建订阅 → POST → 等后端 SSE 的 `done` 由 handleStreamEvent 走 endRun 重拉 ctx。
+ * 与普通 run 的差别：不种用户气泡（`seedUser=false`），也不发 `/api/agent/run`；
+ * 压缩块本身由 `compress_start` / `compress_chunk` 进 overlay，落盘后随 endRun 归位。
+ */
+export async function compressContext(conversationId: string): Promise<void> {
+	actions.setConversationRunStatus(conversationId, 'running');
+	await beginRun(conversationId, '', false);
+	try {
+		const result = await agentBridge.compressContext(conversationId);
+		if (!result.ok) {
+			runErrorActions.set(conversationId, `❌ 压缩上下文失败: ${result.error}`);
+			await endRun(conversationId);
+		}
+	} catch (err: any) {
+		runErrorActions.set(conversationId, `❌ 压缩上下文失败: ${err?.message || String(err)}`);
+		await endRun(conversationId);
+	}
 }
 
 /** 回答提问卡片：本地先把状态改成已回答，再 POST 续接（订阅还开着，后续输出继续进 overlay） */

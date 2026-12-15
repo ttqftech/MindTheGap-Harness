@@ -2,7 +2,7 @@
   "id": "MTG-builtin",
   "name": "MTG 内置插件",
   "version": "0.7.0",
-  "description": "MindTheGap-Harness 内置能力包：通用 general-v70（单轨轮数上限 + 分档轮数 / 上下文警告）与空模式。子 Agent 外包给 conversation 后不再有「总轮数 / 单实例轮数」两套预算；上下文压缩工具仅预留位置、尚未实现。work-v61~v64 / code-v65 等历史实验臂已归档到 docs/备份-老模式/，不再装载。",
+  "description": "MindTheGap-Harness 内置能力包：通用 general-v70（单轨轮数上限 + 分档轮数 / 上下文警告 + 上下文压缩）与空模式。子 Agent 外包给 conversation 后不再有「总轮数 / 单实例轮数」两套预算；压缩支持模型自主调用 / 上下文将满强制触发 / 用户手动触发三个入口。work-v61~v64 / code-v65 等历史实验臂已归档到 docs/备份-老模式/，不再装载。",
   "modes": [
     "general-v70",
     "empty"

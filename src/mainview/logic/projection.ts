@@ -10,7 +10,7 @@
  * 设计稿：docs/设计-ctx唯一真相与动态投影.md §4
  */
 
-import type { AgentCtx, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, AskUserStructured, GroupSpeechSource, LlmAttachmentRef, ReflectionInfo, ToolResultInfo, UsageEntry } from '@shared/agent';
+import type { AgentCtx, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, AskUserStructured, CompressTrigger, GroupSpeechSource, LlmAttachmentRef, ReflectionInfo, ToolResultInfo, UsageEntry } from '@shared/agent';
 
 // #region 渲染树类型
 
@@ -196,6 +196,19 @@ export interface RenderSystemBlock extends BlockBase {
 	content: string;
 }
 
+/**
+ * 一次上下文压缩在时间线上只占**一个块**，展开是 LLM 写的交接总结。
+ * 它前后的消息照旧完整渲染（压缩不改 `messages`），只是发给模型时从这个点重建视图。
+ * `pending` = 后端还没发 `message_appended`（流式生成中），账本也还没挂上。
+ */
+export interface RenderCompressBlock extends BlockBase {
+	type: 'compress';
+	content: string;
+	trigger: CompressTrigger;
+	usages?: UsageEntry[];
+	pending: boolean;
+}
+
 /** 没有被任何工具调用认领的子实例（兜底，正常流程不会出现） */
 export interface RenderAgentBlock extends BlockBase {
 	type: 'agent';
@@ -206,7 +219,7 @@ export interface RenderAgentBlock extends BlockBase {
  * ⚠️ 这里**没有** `reflection` 块：反思也是一次 LLM 调用，同样走 `RenderLlmBlock`
  * （它的 `subBlocks` 里只有一个 `reflection` 子块）。「一次 LLM 调用 = 一个块」不留例外。
  */
-export type RenderBlock = RenderUserBlock | RenderLlmBlock | RenderErrorBlock | RenderSystemBlock | RenderAgentBlock;
+export type RenderBlock = RenderUserBlock | RenderLlmBlock | RenderErrorBlock | RenderSystemBlock | RenderCompressBlock | RenderAgentBlock;
 
 // #endregion
 
@@ -429,6 +442,22 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver
 	let seenSystemPrompt = false;
 
 	for (const entry of entries) {
+		// ①.a 压缩块：完整历史照旧渲染，这里只多一个「压缩」块（展开看交接总结 + 这次调用的账本）。
+		//     ⚠️ 必须判在 role 之前：它是 `role:'system'` 且 `uiOnly`，否则会被当成首条 system prompt 吞掉、或在之后被当成讨论组公告渲染成一行文字。
+		if (entry.kind === 'compress') {
+			blocks.push({
+				type: 'compress',
+				key: entry.id,
+				updatedAt: entry.updatedAt,
+				turn: curTurn(),
+				content: entry.content,
+				trigger: entry.compress?.trigger ?? 'manual',
+				usages: entry.usages,
+				pending: !entry.usages?.length,
+			});
+			continue;
+		}
+
 		// ① 反思条目：正文在 content 里，它本身就是**一次 LLM 调用**（所以照样出一个 llm 块，里面只有一个 reflection 子块）。
 		//    有追问的那条同时进 LLM 上下文（没有 uiOnly 标记），没追问的那条只给界面看 —— 两者都要渲染，所以这个判断必须放在 role 之前。
 		if (entry.kind === 'reflection') {
@@ -705,6 +734,12 @@ function diffBlock(old: RenderBlock, nu: RenderBlock): RenderBlock {
 		case 'system': {
 			const o = old as RenderSystemBlock;
 			if (o.content === nu.content && o.updatedAt === nu.updatedAt) return old;
+			return nu;
+		}
+		case 'compress': {
+			const o = old as RenderCompressBlock;
+			if (o.content === nu.content && o.updatedAt === nu.updatedAt && o.pending === nu.pending
+				&& o.trigger === nu.trigger && o.usages === nu.usages) return old;
 			return nu;
 		}
 		case 'agent': {

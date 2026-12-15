@@ -174,8 +174,8 @@ export function groupTurns(node: RenderAgentNode): TurnGroup[] {
 		const group = ensureGroup(block);
 		group.lastUpdatedAt = Math.max(group.lastUpdatedAt, block.updatedAt);
 
-		// AGENT 头与旧 isTurnStart 等价：回合内第一个非 user / system 块；讨论组成员发言自带头部
-		if (!headerChecked && block.type !== 'system') {
+		// AGENT 头与旧 isTurnStart 等价：回合内第一个非 user / system / compress 块；讨论组成员发言自带头部
+		if (!headerChecked && block.type !== 'system' && block.type !== 'compress') {
 			headerChecked = true;
 			group.showAgentHeader = !(block.type === 'llm' && !!block.speaker);
 		}

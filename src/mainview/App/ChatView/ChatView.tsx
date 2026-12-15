@@ -22,7 +22,7 @@ import type { RenderAgentNode } from '@mainview/logic/projection';
 import { collectContextUsage, rootUsageOf, type ContextUsageRow } from '@mainview/logic/contextUsage';
 import * as agentBridge from '@mainview/bridges/agentBridge';
 import { requestFolderPath } from '@mainview/bridges/localBridge';
-import { startRun, stopRun } from '@mainview/logic/runController';
+import { startRun, stopRun, compressContext } from '@mainview/logic/runController';
 import { attachBottomFollow, type BottomFollow } from '@mainview/logic/bottomFollow';
 import { folderLabel, getTimeString, sameFolderPath } from '@shared/utils';
 import { alertMsgbox, showMenu } from '@mainview/bridges/ffboxBridge';
@@ -97,6 +97,18 @@ export default function ChatView() {
 	};
 	/** 拖拽文件悬停在聊天界面上：显示一层投放提示 */
 	const [dragActive, setDragActive] = createSignal(false);
+	/** 手动压缩上下文：请求发出到后端标 running 之间的防重复点击 */
+	const [compressing, setCompressing] = createSignal(false);
+	const handleCompress = async () => {
+		const id = appState.activeConversationId;
+		if (!id || compressing()) return;
+		setCompressing(true);
+		try {
+			await compressContext(id);
+		} finally {
+			setCompressing(false);
+		}
+	};
 	/** 一个文件选择框通吃三种媒体：选完之后由 mediaKindOf 判类型，不依赖主进程对话框 */
 	let mediaInputRef: HTMLInputElement | undefined;
 	/**
@@ -1390,8 +1402,18 @@ export default function ChatView() {
 
 						</div>
 
-						<div class={styles.right}>
-							{/* 上下文用量：发送按钮左边。普通会话 / 组内成员显示自己的根 Agent，讨论组主会话显示用量最高的成员；悬停弹出明细 */}
+					<div class={styles.right}>
+						{/* 手动压缩上下文：会话空闲时用一次 LLM 调用生成交接总结，聊天记录仍完整保留 */}
+						<button
+							class={styles.toolButton}
+							title="压缩上下文：用一次 LLM 调用生成交接总结，之后模型只从这份总结继续；界面上的历史消息仍完整保留"
+							disabled={configLocked() || canInterject() || compressing() || !getActiveConversation()?.agentCtx}
+							onclick={() => void handleCompress()}
+						>
+							<span class={styles['ctx-chip-text']}>{compressing() ? '压缩中…' : '压缩上下文'}</span>
+						</button>
+
+						{/* 上下文用量：发送按钮左边。普通会话 / 组内成员显示自己的根 Agent，讨论组主会话显示用量最高的成员；悬停弹出明细 */}
 							<Show when={contextUsage().length > 0}>
 								<div class={styles.ctxUsage}>
 									<div class={styles.popup}>

@@ -644,6 +644,66 @@
 	}
 }
 
+/* ---------- 上下文压缩块 ---------- */
+
+.compressBlock {
+	display: flex;
+	flex-direction: column;
+	margin: 6px 0;
+	padding: 12px 14px;
+	border-radius: var(--r-xl);
+	border: 1px solid var(--accent-soft-border);
+	background-color: color-mix(in srgb, hwb(from var(--accent) h w b / 0.08), hwb(from var(--bg-app) h w b / 0.1));
+	/* 右键菜单打开时给这一块一道高亮，与 LLM 块的 sweep 反馈对齐 */
+	&.sweep {
+		outline: 1.5px solid var(--accent);
+	}
+	.compressHead {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-height: 20px;
+		.compressIcon {
+			display: inline-flex;
+			flex-shrink: 0;
+			font-size: 13px;
+			color: var(--accent);
+		}
+		.compressTitle {
+			flex-shrink: 0;
+			font-family: var(--font-mono);
+			font-size: var(--fs-xxs);
+			font-weight: 500;
+			letter-spacing: 0.02em;
+			color: var(--accent);
+		}
+		.compressTrigger, .compressPending {
+			display: inline-flex;
+			align-items: center;
+			height: 18px;
+			padding: 0 6px;
+			flex-shrink: 0;
+			border-radius: var(--r-xs);
+			border: 1px solid var(--accent-soft-border);
+			background-color: hwb(from var(--bg-app) h w b / 0.5);
+			font-size: 9.5px;
+			color: var(--text-secondary);
+		}
+	}
+	.compressBody {
+		margin-top: 10px;
+		padding-top: 10px;
+		border-top: 1px solid var(--accent-soft-border);
+		font-size: var(--fs-s);
+		line-height: 20px;
+		color: var(--text-primary-strong);
+		word-break: break-word;
+	}
+	&.is-pending .compressPending {
+		color: var(--accent);
+	}
+}
+
 /* ---------- LLM 调用块 ---------- */
 
 .block-llm {

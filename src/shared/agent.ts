@@ -53,10 +53,22 @@ export interface AgentDefinition {
 	statePromptFile?: string;
 	/** 由加载器读入的动态状态模板内容（没有文件时为空串） */
 	statePrompt?: string;
-	/** 上下文压缩结果提示词文件名（相对 agent 目录，默认 `compressResult.md`）。**功能预留，未实现** */
+	/**
+	 * 上下文压缩系统提示词文件名（相对 agent 目录，默认 `compress.md`）。
+	 * 它是压缩那次独立 LLM 请求的 system 消息，告诉模型按什么口径总结历史。
+	 */
+	compressPromptFile?: string;
+	/** 由加载器读入的压缩系统提示词内容（没有文件时为空串） */
+	compressPrompt?: string;
+	/** 上下文压缩结果提示词文件名（相对 agent 目录，默认 `compressResult.md`）：压缩后的首条 user 消息模板 */
 	compressResultPromptFile?: string;
-	/** 由加载器读入的压缩结果提示词内容（没有文件时为空串）。**功能预留，运行时不消费** */
+	/** 由加载器读入的压缩结果提示词内容（没有文件时为空串） */
 	compressResultPrompt?: string;
+	/**
+	 * 剩余上下文比例（0~1）≤ 该值时，下一轮 agentLoop 进入前**强制**压缩。
+	 * 不写 / 窗口未知 = 不强制，只在模型自主调用或用户手动触发时压缩。
+	 */
+	forceCompressContextAtRemaining?: number;
 }
 
 /**
@@ -423,8 +435,13 @@ export type AgentInstanceStatus =
  * - `notice`：**系统事件**（预算耗尽 / 用户取消 / 出错…）。它是时间线的一部分，按发生顺序落在
  *   `messages` 里、`uiOnly`（只给界面看，不进 LLM 上下文）。别再往实例上另加「错误时间戳」之类的字段 ——
  *   那样只能把错误补在末尾，时序就乱了（2026-10-27）。
+ * - `compress`：一次上下文压缩。它同时是**界面上的那个「压缩」块**和**发给模型的上下文分界线**：
+ *   `messages` 一条都不删，`toLlmMessages()` 只从最后一条 compress 之后重新组装。
  */
-export type MessageKind = 'tool_result' | 'reflection' | 'notice';
+export type MessageKind = 'tool_result' | 'reflection' | 'notice' | 'compress';
+
+/** 谁触发了这次上下文压缩（写进 compress 条目，界面显示来源用） */
+export type CompressTrigger = 'tool' | 'force' | 'manual';
 
 /**
  * 实例条目 = LLM 消息 + id + 时间戳 + 可选的结构化载荷。
@@ -465,6 +482,14 @@ export type AgentInstanceMessage = LlmMessage & {
 	 * 由 runner 在 push 产出物时直接从 callLlm 返回值构造，不再经过全局 emitter 中转。
 	 */
 	usages?: UsageEntry[];
+	/**
+	 * `kind: 'compress'` 时：重建模型上下文用的前缀。
+	 * - `system`：压缩那一刻渲染出的 `prompt.md`（首条 system）
+	 * - `result`：`compressResult.md` 渲染后的首条 user 消息（已把压缩总结插进去）
+	 * ⚠️ 不落这两份就做不到「压缩后按新上下文组装」：模板变量每轮会变，事后重渲染拿不到当时那一份。
+	 * 条目本身 `uiOnly`，不进 LLM 上下文；重建时由 `toLlmMessages()` 读这个字段把前缀插回去。
+	 */
+	compress?: { system: string; result: string; trigger: CompressTrigger };
 	source?: GroupSpeechSource;	// 讨论组主会话：这条发言由哪个成员会话、哪次 LLM 请求产生（只读元数据，不进模型上下文）
 	/**
 	 * 讨论组的一次「扇出事务」序号：主会话 + 全部分会话在同一事务里写入的副本共享同一个号。
@@ -709,6 +734,10 @@ export type AgentStreamEvent = StreamEventBase & (
 	| { type: 'client_tool_call'; agentInstanceId: string; callId: string; toolName: string; args: unknown; needResponse: boolean }	// 需要客户端响应的工具（ask_user）。参考 langchain-aliyun 的 client_tool_call
 	| { type: 'reflection_start'; agentInstanceId: string; messageId: string; remaining: number }
 	| { type: 'reflection_chunk'; agentInstanceId: string; messageId: string; chunk: string }
+	/** 上下文压缩开始：前端按 messageId 先摆一个「压缩」块，后续 chunk 实时写进去 */
+	| { type: 'compress_start'; agentInstanceId: string; messageId: string; trigger: CompressTrigger }
+	/** 压缩那次 LLM 调用的正文增量（实时总结） */
+	| { type: 'compress_chunk'; agentInstanceId: string; messageId: string; chunk: string }
 	| {
 		type: 'usage';
 		agentInstanceId?: string;
@@ -842,6 +871,7 @@ export interface AgentAnswerRequest {
 export type LlmPurpose =
 	| 'agent_loop'		// 实例主循环（含重入）
 	| 'reflection'		// 反思轮
+	| 'context_compress'	// 上下文压缩：一次独立请求，产出「压缩」块并重建后续上下文
 	| 'ask_child'		// ask_child 的一次性问答
 	| 'web_rank'		// web_search 内部的相关性打分（工具发起的独立请求）
 	| 'safety_review'	// 工具安全闸门里的 shell 命令审核（工具发起的独立请求）
@@ -857,6 +887,7 @@ export type LlmTriggerReason =
 	| 'answer'			// 用户回答了 client 工具（ask_user）
 	| 'interjection'		// 收尾正文落地后尾部还压着没人回应的插话 → 续跑一轮让模型看到它再答
 	| 'resume'			// 被 resume_* 唤醒
+	| 'compress'			// 上下文压缩请求
 	| 'reflection';			// 反思轮
 
 /** conversations/<id>/requestLog.jsonl —— 每行一条，append-only */

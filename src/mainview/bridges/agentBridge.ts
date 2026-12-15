@@ -383,6 +383,19 @@ export async function cancelAgent(conversationId: string): Promise<{ ok: boolean
 	}
 }
 
+/** 手动触发上下文压缩：后端起一次独立 LLM 调用，SSE 推压缩块，结束发 done */
+export async function compressContext(conversationId: string): Promise<{ ok: boolean; error?: string }> {
+	try {
+		return await httpFetch('/api/agent/compress', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ conversationId }),
+		});
+	} catch (e: any) {
+		return { ok: false, error: e?.message };
+	}
+}
+
 /** 回答一个 client 工具调用（ask_user），续接该实例的 agentLoop */
 export async function answerToolCall(params: { conversationId: string; toolCallId: string; result: string }): Promise<{ ok: boolean; error?: string }> {
 	try {

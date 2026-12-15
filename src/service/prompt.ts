@@ -268,9 +268,8 @@ export interface PromptContext {
 	/** 尚未完成的子实例 */
 	unfinishedAgentInstances?: AgentInstance[];
 	/**
-	 * 本会话当前上下文占用比例（0~1）。
-	 * ⚠️ 上下文压缩功能尚未上线：Runner 暂不传这个值，相关 `ctx*` 变量按 0 计算、所有 `ctxWarn<N>` 全灭。
-	 * 这里先把入口留好，将来由 Runner 从用量账本算出真值填入，模板一行都不用改。
+	 * 本会话当前上下文占用比例（0~1），由 Runner 从用量账本 + 模型窗口算出。
+	 * 没配窗口 / 算不出来时不传：`ctx*` 变量按 0 计算、所有 `ctxWarn<N>` 全灭，模板不会误触发。
 	 */
 	contextUsage?: number;
 	/** 委托是否已达最大深度 */
@@ -448,7 +447,7 @@ export function roundsWarnLevel(limits: ModeLimits | undefined, roundsRemaining:
  * | `backgroundTasks` `hasBackgroundTasks` `runningBackgroundTasks` `endedBackgroundTasks` | 后台任务（含已结束的；结束通知由 Runner 另拼尾部 system 消息） |
  * | `maxRounds` `rounds` `roundsRemaining` | 轮数上限、已跑轮数、剩余轮数 |
  * | `roundsWarn1` … `roundsWarnN` | 剩余轮数警告**电平**，互斥，只亮最高一档 |
- * | `ctxUsage` `ctxUsagePercent` `ctxRemaining` `ctxRemainingPercent` | 上下文用量（0~1 / 0~100）；压缩功能未上线时按 0 处理 |
+ * | `ctxUsage` `ctxUsagePercent` `ctxRemaining` `ctxRemainingPercent` | 上下文用量（0~1 / 0~100）；模型没配上下文窗口时按 0 处理 |
  * | `ctxWarn1` … `ctxWarnN` | 剩余上下文警告**电平**，互斥；用量未知时全灭 |
  *
  * ── C. 模式参数与自动派生 ────────────────────────────────────
@@ -494,8 +493,8 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 	const roundsFlags = warnFlags('roundsWarn', activeWarnLevel(roundsRemaining, roundsThresholds), roundsThresholds);
 
 	// ⭐ 上下文用量：比例与百分比两套写法，外加一组互斥的警告电平。
-	// ⚠️ 压缩功能还没上线，Runner 暂时不传 contextUsage：此时各电平全灭、用量按 0 记，
-	//   模板里那几段提醒不会误触发。等 Runner 能算出真值，这里一行都不用改。
+	// ⚠️ 模型没配上下文窗口时 Runner 不传 contextUsage：此时各电平全灭、用量按 0 记，
+	//   `prompt.state.md` 里那几段提醒不会误触发。
 	const ctxUsageKnown = typeof ctx.contextUsage === 'number' && Number.isFinite(ctx.contextUsage);
 	const ctxUsage = ctxUsageKnown ? Math.min(1, Math.max(0, ctx.contextUsage as number)) : 0;
 	const ctxRemaining = 1 - ctxUsage;
@@ -673,6 +672,29 @@ export function renderStatePrompt(ctx: PromptContext): { content: string; snapsh
 export function renderReflectionPrompt(ctx: PromptContext, template: string): string {
 	if (!template.trim()) return '';
 	return tidyTemplateText(renderTemplate(template, buildPromptScope(ctx)));
+}
+
+/**
+ * 渲染上下文压缩的 system 提示词（`compress.md`）：压缩那次独立 LLM 请求的首条消息。
+ *
+ * ⚠️ 与反思同一条教训：它是**模板**，必须走 `renderTemplate`，别把文件原文直接发给模型。
+ * 作用域与 `prompt.md` 相同，模板里能读 `{{ agentName }}` / `{{ runningDir }}` / 模式参数等。
+ */
+export function renderCompressPrompt(ctx: PromptContext, template: string): string {
+	if (!template.trim()) return '';
+	return tidyTemplateText(renderTemplate(template, buildPromptScope(ctx)));
+}
+
+/**
+ * 渲染压缩完成后的首条 user 消息（`compressResult.md`）。
+ *
+ * 它产出的是「压缩之后模型看到的第一句话」：模板用 `{{ compressResult }}` 把 LLM 的总结插进去，
+ * 其余变量同样是完整作用域。模板为空时退回总结原文，保证压缩结果不会丢。
+ */
+export function renderCompressResultPrompt(ctx: PromptContext, template: string, compressResult: string): string {
+	if (!template.trim()) return compressResult;
+	const scope = { ...buildPromptScope(ctx), compressResult };
+	return tidyTemplateText(renderTemplate(template, scope));
 }
 
 // #endregion

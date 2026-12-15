@@ -18,10 +18,11 @@
  * - 显式取消（cancelRun：停止按钮 / 删除会话 / 停机）：级联中断所有活着的子会话。
  */
 
-import type { AgentRunRequest, AgentStreamEvent, ChildLink, ConversationRunStatus } from '@shared/agent';
+import type { AgentRunRequest, AgentStreamEvent, ChildLink, ConversationRunStatus, ModelConfig } from '@shared/agent';
 import type { ChildSpawnParams, ChildSpawnResult, ChildResumeParams, GroupRunHooks } from './runner';
 import { AgentRunner, createRunner, message } from './runner';
-import { conversations, createConversation, getConversationCtxById, snapshot } from './storage';
+import { conversations, createConversation, getConversationCtxById, settings, snapshot } from './storage';
+import { listModes } from './plugins/loader';
 import { logMsg } from '@shared/utils';
 
 // #region 注册表
@@ -184,6 +185,69 @@ export function startGroupMemberTurn(params: AgentRunRequest, tailPrompt: string
 		});
 
 	return { ok: true, runner };
+}
+
+/**
+ * 用户手动触发上下文压缩。
+ *
+ * 会话空闲时起一个**临时 Runner**，只跑 `compressOnly()`
+ * 一次独立 LLM 调用 → 落一个压缩块 → 发 `done` 让前端收尾重拉 ctx。
+ * 它不进 agentLoop、不写 user 消息，也不通知父会话（不是一次终态）。
+ * 会话正在跑时拒绝：压缩点必须落在完整的工具批次之后，中途插进去会切坏 tool_call 与结果的配对。
+ */
+export function compressConversation(conversationId: string): { ok: boolean; error?: string } {
+	const existing = activeRunners.get(conversationId);
+	if (existing && existing.runStatus() !== 'stopped') {
+		return { ok: false, error: '当前会话正在运行，请等这一轮结束后再压缩上下文' };
+	}
+	const conversation = conversations[conversationId];
+	if (!conversation) return { ok: false, error: '会话不存在' };
+	const ctx = conversation.agentCtx;
+	if (!ctx?.rootAgentInstanceId || !ctx.agentInstances[ctx.rootAgentInstanceId]) {
+		return { ok: false, error: '会话还没有对话内容，无需压缩' };
+	}
+	if (conversation.groupId) {
+		return { ok: false, error: '讨论组主会话由协调器驱动，请在成员会话里单独压缩' };
+	}
+
+	// 模型按会话自己的配置组装（与会话标题汇总同一套回落：会话配置 → 全局默认）
+	const ref = conversation.chatConfig?.standardModel ?? settings.chatDefaults?.standardModel;
+	const provider = settings.providers?.find((p) => p.id === ref?.providerId);
+	const modelDef = provider?.models.find((m) => m.id === ref?.modelId);
+	if (!provider || !modelDef) return { ok: false, error: '没有可用的模型配置，无法压缩上下文' };
+	const model: ModelConfig = {
+		providerId: provider.id,
+		modelId: modelDef.id,
+		apiFormat: provider.apiFormat,
+		baseUrl: provider.baseUrl,
+		fullUrl: provider.fullUrl,
+		apiKey: provider.apiKey,
+		customParams: { ...provider.customParams, ...modelDef.customParams },
+	};
+	// 老会话可能记着一个已经下架的模式；换成当前装载的任意一个，压缩提示词才读得到
+	const loaded = listModes();
+	const modeId = loaded.some((m) => m.id === ctx.modeId) ? ctx.modeId : loaded[0]?.id;
+	if (!modeId) return { ok: false, error: '没有已装载的模式，无法压缩上下文' };
+
+	const { runner, error } = createRunner(
+		{ conversationId, userMessage: '', modeId, model, chatConfig: conversation.chatConfig },
+		{ onStream: (event) => broadcast(conversationId, event), childRuns: { spawn: spawnChildRun, resume: resumeChildRun }, groupRuns: groupHooks },
+	);
+	if (!runner) return { ok: false, error };
+
+	activeRunners.set(conversationId, runner);
+	runner.compressOnly()
+		.then(() => runner.waitDone())
+		.then(() => {
+			if (activeRunners.get(conversationId) === runner) activeRunners.delete(conversationId);
+		})
+		.catch((err) => {
+			if (activeRunners.get(conversationId) === runner) activeRunners.delete(conversationId);
+			console.error(`[RunManager] 压缩上下文 ${conversationId} 失败:`, err);
+			broadcast(conversationId, { type: 'error', timestamp: Date.now(), message: err?.message ?? String(err) });
+			broadcast(conversationId, { type: 'done', timestamp: Date.now(), summary: '' });
+		});
+	return { ok: true };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { Index, For, Show, Switch, Match, createSignal, createMemo } from 'solid-js';
 import { useTooltip, type MenuItem } from 'ffbox-ui';
-import type { RenderAgentNode, RenderBlock, RenderLlmBlock, RenderSubBlock, RenderToolSub, RunUsage } from '@mainview/logic/projection';
+import type { RenderAgentNode, RenderBlock, RenderCompressBlock, RenderLlmBlock, RenderSubBlock, RenderToolSub, RunUsage } from '@mainview/logic/projection';
 import { runOfTurn, requestRefOf } from '@mainview/logic/projection';
 import type { UsageEntry, LlmAudioRef } from '@shared/agent';
 import { answerAskUser } from '@mainview/logic/runController';
@@ -13,7 +13,7 @@ import type { OpenState } from './openState';
 import Collapsible from '@mainview/components/Collapsible';
 import {
 	ReflectionIcon, McpIcon,
-	TOOL_ARGS_LIMIT, TOOL_OUTPUT_LIMIT, PURPOSE_LABEL, STATUS_LABEL,
+	TOOL_ARGS_LIMIT, TOOL_OUTPUT_LIMIT, PURPOSE_LABEL, COMPRESS_TRIGGER_LABEL, COMPRESS_TRIGGER_HINT, STATUS_LABEL,
 	truncateWithNote, fmtUsageTriple, USAGE_GLYPH, fmtDuration, fmtClock, fmtSize, parseMcpName,
 	fmtElapsed, clockNow,
 } from './shared';
@@ -194,6 +194,54 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 			onClose: () => {
 				blockEl?.classList.remove(styles.sweep);
 			}
+		});
+	};
+
+	/**
+	 * 压缩块的右键菜单：复制交接说明 + 查看这次压缩那次 LLM 请求的详细信息。
+	 *
+	 * 压缩本身是一次独立调用，账本就挂在块的 `usages` 上，寻址复用 `requestRefOf()`。
+	 * ⚠️ 流式生成中（`pending`）账本还没挂上，「查看请求」置灰但保留菜单项，免得菜单高度跳动。
+	 */
+	const openCompressBlockMenu = (e: MouseEvent, block: RenderCompressBlock, convId: string) => {
+		e.preventDefault();
+		e.stopPropagation();
+		const blockEl = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
+		if (blockEl) {
+			blockEl.classList.remove(styles.sweep);
+			void blockEl.offsetWidth;
+			blockEl.classList.add(styles.sweep);
+		}
+		const requestRef = requestRefOf(block, convId);
+		const menu: MenuItem[] = [];
+		const selection = window.getSelection()?.toString() ?? '';
+		if (selection.trim()) {
+			menu.push({
+				type: 'normal', value: 'copy-selection',
+				label: `复制选中文本（${selection.length} 字符）`,
+				onClick: () => void copyText(selection),
+			});
+		}
+		if (block.content.trim()) {
+			menu.push({
+				type: 'normal', value: 'copy-summary', label: '复制交接说明',
+				onClick: () => void copyText(block.content),
+			});
+		}
+		if (menu.length > 0) menu.push({ type: 'separator' });
+		menu.push({
+			type: 'normal', value: 'export-detail',
+			label: '查看这次压缩的 LLM 请求…',
+			disabled: !requestRef,
+			onClick: () => {
+				if (requestRef) showRequestDetailMsgbox(requestRef.conversationId, requestRef.logId, requestRef.seq);
+			},
+		});
+		showMenu({
+			type: 'action',
+			triggerRect: { xMin: e.clientX, yMin: e.clientY, xMax: e.clientX, yMax: e.clientY },
+			menu,
+			onClose: () => { blockEl?.classList.remove(styles.sweep); },
 		});
 	};
 
@@ -488,12 +536,12 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 */
 	function isTurnStart(node: RenderAgentNode, i: number): boolean {
 		const block = node.blocks[i];
-		if (!block || block.type === 'user' || block.type === 'system') return false;
+		if (!block || block.type === 'user' || block.type === 'system' || block.type === 'compress') return false;
 		// 讨论组主会话里成员发言自带发言人头部，别再叠一层 AGENT 头
 		if (block.type === 'llm' && block.speaker) return false;
-		// 组公告对回合边界透明：跳过它往前找，用户消息之后仍是回合起点
+		// 组公告 / 压缩块对回合边界透明：跳过它们往前找，用户消息之后仍是回合起点
 		let previous = i - 1;
-		while (previous >= 0 && node.blocks[previous].type === 'system') previous -= 1;
+		while (previous >= 0 && (node.blocks[previous].type === 'system' || node.blocks[previous].type === 'compress')) previous -= 1;
 		return previous < 0 || node.blocks[previous].type === 'user';
 	}
 
@@ -651,6 +699,32 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 				)}
 			</Match>
 
+			{/* 上下文压缩：时间线上只多这一个块，展开看 LLM 写的交接总结与这次调用的花费。
+			    前后的消息照旧完整渲染 —— 压缩改的是「发给模型的视图」，不是聊天记录。 */}
+			<Match when={blockTypeEquals(block, 'compress')}>
+				{(compress) => (
+					<div class={styles.compressBlock} classList={{ [styles['is-pending']]: compress().pending }}
+						oncontextmenu={(e) => openCompressBlockMenu(e, compress(), convId())}>
+						<div class={styles.compressHead}>
+							<span class={styles.compressIcon}>⇲</span>
+							<span class={styles.compressTitle}>上下文压缩</span>
+							<span class={styles.compressTrigger} title={COMPRESS_TRIGGER_HINT[compress().trigger] ?? '触发原因未知'}>
+								{COMPRESS_TRIGGER_LABEL[compress().trigger] ?? compress().trigger}
+							</span>
+							<Show when={compress().pending}>
+								<span class={styles.compressPending}>正在生成交接总结…</span>
+							</Show>
+							<span class={styles['message-head-spacer']} />
+							<span class={styles['message-head-time']}>{fmtClock(compress().updatedAt)}</span>
+						</div>
+						<Show when={compress().content.trim()}>
+							<div class={styles.compressBody}><MarkdownText text={compress().content} /></div>
+						</Show>
+						<For each={compress().usages ?? []}>{(usage) => renderUsage(usage)}</For>
+					</div>
+				)}
+			</Match>
+
 			<Match when={blockTypeEquals(block, 'error')}>
 				{(err) => (
 					<div class={styles['block-error']}>
@@ -691,10 +765,10 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 	 * 下一块是新的 `user`（= 新一轮开始），或者它已经是最后一块（正在进行 / 已结束的一轮）—— 两种都是轮末。
 	 */
 	function isTurnEnd(node: RenderAgentNode, i: number): boolean {
-		// 组公告是独立的一行，不挂运行摘要
-		if (node.blocks[i].type === 'system') return false;
+		// 组公告 / 压缩块是独立的一行，不挂运行摘要
+		if (node.blocks[i].type === 'system' || node.blocks[i].type === 'compress') return false;
 		const next = node.blocks[i + 1];
-		return !next || next.type === 'user' || next.type === 'system';
+		return !next || next.type === 'user' || next.type === 'system' || next.type === 'compress';
 	}
 
 	/**

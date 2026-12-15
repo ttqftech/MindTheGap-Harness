@@ -24,6 +24,7 @@ import './todoList';
 import './background';
 import './orchestration';
 import './discussion';
+import './compress';
 
 // #region 类型
 
@@ -56,12 +57,8 @@ export interface ToolContext {
 	discussionLeave: () => Promise<ToolResult>;
 	readTodoList: () => string;
 	writeTodoList: (op: { op: 'add' | 'update'; subject?: string; description?: string; index?: number; status?: 'pending' | 'doing' | 'completed' | 'failed' }) => string;
-	/**
-	 * 工具内部发起一次**独立 LLM 请求**的能力（web_search 的候选相关性打分、命令安全审核）。
-	 * 会照常写 requestLog（purpose 由调用方给：web_rank / safety_review），所以这部分花费在账本里看得到。
-	 * 失败不抛异常，返回 ok:false 让工具自己决定降级策略。
-	 */
-	runLlm: (req: ToolLlmRequest) => Promise<ToolLlmResult>;
+	requestCompress: () => void;	// 模型自主请求压缩上下文（compress_context 工具）。只记一个意图，真正的独立 LLM 调用在**下一轮 agentLoop 进入前**执行
+	runLlm: (req: ToolLlmRequest) => Promise<ToolLlmResult>;	// 工具内部发起一次**独立 LLM 请求**的能力（web_search 的候选相关性打分、命令安全审核）。会照常写 requestLog（purpose 由调用方给：web_rank / safety_review）.失败不抛异常，返回 ok:false 让工具自己决定降级策略。
 }
 
 /** 工具内部 LLM 请求（最小契约：一段 system + 一段 user，可选带 JSON Schema 约束） */
