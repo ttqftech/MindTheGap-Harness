@@ -148,7 +148,7 @@ export interface ModeLimits {
  * | smart           | 全部 | LLM 审核（拦不可逆 / 越界 / 危险脚本） | → 回收站 |
  * | off             | 全部 | 直通 | 真删 |
  *
- * 提示词里通过 `buildPromptScope` 的内置变量读它：`{{ safety }}` / `{{#if safetyReadOnly}}`。
+ * 提示词里通过 `buildPromptScope` 的内置变量读它：`{{ safety }}` / `{{#if readOnly}}`。
  */
 export type ToolSafety = 'readonly-strict' | 'readonly-smart' | 'normal' | 'smart' | 'off';
 

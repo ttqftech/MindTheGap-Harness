@@ -5,15 +5,16 @@
  * 显示名由 `folderLabel()` 现算（Folder 没有 name 字段）。
  */
 
-import { createSignal, createMemo, createEffect, on, For, Show } from 'solid-js';
+import { createSignal, createMemo, createEffect, on, For, Show, Switch, Match } from 'solid-js';
 import { state, actions, isConversationAlive, isConversationUnread, hasPermission, serviceOriginLabel } from '@mainview/stores';
 import { showMenu, alertMsgbox, confirmMsgbox, type MenuItem } from '@mainview/bridges/ffboxBridge';
 import { addFolderViaDialog, newConversation } from '@mainview/logic/appCommands';
 import { disconnect, reconnect } from '@mainview/logic/authController';
 import { useTooltip } from 'ffbox-ui';
+import Collapsible from '@mainview/components/Collapsible';
 import { folderLabel, getTimeString } from '@shared/utils';
 import type { ConversationSort, UIConversation } from '@mainview/stores';
-import type { DiscussionGroup } from '@shared/agent';
+import type { DiscussionGroup, Folder } from '@shared/agent';
 import GroupPicker, { type GroupPickerRequest } from './GroupPicker';
 import styles from './Sidebar.module.css';
 
@@ -124,6 +125,11 @@ const SORT_OPTIONS: Array<{ id: ConversationSort; label: string }> = [
 	{ id: 'title', label: '按名称' },
 ];
 
+/** 侧栏顶层条目：文件夹与讨论组共用一张列表，按同一套排序键排在一起 */
+type SidebarContainer =
+	| { kind: 'folder'; id: string; folder: Folder }
+	| { kind: 'group'; id: string; group: DiscussionGroup };
+
 // #endregion
 
 // #region 讨论组行
@@ -145,6 +151,7 @@ function GroupConversationRow(props: { conv: UIConversation; badge: string; onMe
 			onclick={() => actions.setActiveConversation(props.conv.id)}
 			oncontextmenu={(e) => {
 				e.preventDefault();
+				e.stopPropagation();	// 外层折叠块自己也挂了右键菜单（组菜单），不拦会同时弹出两个
 				props.onMenu(e.currentTarget, props.conv);
 			}}
 			{...useTooltip([
@@ -343,10 +350,10 @@ export default function Sidebar() {
 	// ---- 讨论组（v4）----
 
 	const [groupPicker, setGroupPicker] = createSignal<GroupPickerRequest | null>(null);
-	/** 折叠的组 id（默认全部展开：组本来就少，展开才看得到主会话 + 成员） */
-	const [collapsedGroups, setCollapsedGroups] = createSignal<Set<string>>(new Set());
+	/** 展开的组 id（默认全部折叠：顶层列表里组和文件夹平级，只占一行才看得清整体；点小三角展开） */
+	const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(new Set());
 	const toggleGroup = (id: string) => {
-		setCollapsedGroups((prev) => {
+		setExpandedGroups((prev) => {
 			const next = new Set(prev);
 			if (next.has(id)) next.delete(id);
 			else next.add(id);
@@ -431,6 +438,59 @@ export default function Sidebar() {
 			});
 		});
 
+	const sidebarContainers = createMemo<SidebarContainer[]>(() => {
+		const conversationById = new Map(state.conversations.map((c) => [c.id, c]));
+		/**
+		 * 文件夹本身没有时间字段（不落盘）：创建时间取目录内**最早**的一条会话，更新时间取**最新**的一条；
+		 * 讨论组同理，创建时间用组自己的，更新时间取主会话 + 成员会话里最新的一条。
+		 * 两者与文件夹一起按当前排序键排序，合成同一张顶层列表。
+		 */
+		const folderTimes = new Map<string, { createdAt: number; updatedAt: number }>();
+		for (const conv of state.conversations) {
+			const times = folderTimes.get(conv.folderId);
+			if (!times) folderTimes.set(conv.folderId, { createdAt: conv.createdAt, updatedAt: conv.updatedAt });
+			else {
+				times.createdAt = Math.min(times.createdAt, conv.createdAt);
+				times.updatedAt = Math.max(times.updatedAt, conv.updatedAt);
+			}
+		}
+
+		const entries: Array<{ item: SidebarContainer; name: string; createdAt: number; updatedAt: number }> = [];
+		for (const folder of state.folders) {
+			// 空目录（如默认的「本地」）没有任何会话可算，只能垫底
+			const times = folderTimes.get(folder.id) ?? { createdAt: 0, updatedAt: 0 };
+			entries.push({
+				item: { kind: 'folder', id: folder.id, folder },
+				name: folderLabel(folder),
+				createdAt: times.createdAt,
+				updatedAt: times.updatedAt,
+			});
+		}
+		for (const group of state.groups) {
+			const main = conversationById.get(group.mainConversationId);
+			let updatedAt = group.createdAt;
+			for (const member of group.members) {
+				const conv = conversationById.get(member.conversationId);
+				if (conv && conv.updatedAt > updatedAt) updatedAt = conv.updatedAt;
+			}
+			if (main && main.updatedAt > updatedAt) updatedAt = main.updatedAt;
+			entries.push({
+				item: { kind: 'group', id: group.id, group },
+				name: group.name || main?.title || '讨论组',
+				createdAt: group.createdAt,
+				updatedAt,
+			});
+		}
+
+		const sort = state.ui.conversationSort;
+		entries.sort((a, b) => {
+			if (sort === 'created') return b.createdAt - a.createdAt;
+			if (sort === 'title') return a.name.localeCompare(b.name, 'zh-Hans-CN');
+			return b.updatedAt - a.updatedAt;
+		});
+		return entries.map((entry) => entry.item);
+	});
+
 	return (
 		<div
 			class={styles.sidebar}
@@ -468,33 +528,55 @@ export default function Sidebar() {
 					</Show>
 				</div>
 
-				{/* 树形目录 */}
+				{/* 树形目录：文件夹与讨论组共用一张列表，按排序方式统一排列 */}
 				<div class={styles['sidebar-tree']}>
-					{/* 讨论组区：与会话列表并行；折叠组 = 主会话 + N 个成员（N+1 项） */}
-					<Show when={state.groups.length > 0}>
-						<div class={styles.treeGroupLabel}>讨论组</div>
-						<For each={state.groups}>{(group) => {
-							const main = () => state.conversations.find((c) => c.id === group.mainConversationId);
-							const open = () => !collapsedGroups().has(group.id);
-							return (
-								<div class={styles['tree-folder']}>
-									<div
-										class={styles['tree-folder-header']}
-										onclick={() => toggleGroup(group.id)}
-										oncontextmenu={(e) => {
-											e.preventDefault();
-											openGroupMenu(e.currentTarget, group);
-										}}
-									>
-										<span class={styles['tree-expand-indicator']}>
-											<ChevronIcon open={open()} />
-										</span>
-										<span class={styles['tree-folder-name']}>{group.name || main()?.title || '讨论组'}</span>
-										<span style="flex: 1; min-width: 4px;" />
-										<span class={styles['tree-folder-count']}>{group.members.length + 1}</span>
-									</div>
-									<Show when={open()}>
-										<div class={styles.treeItems}>
+					<For each={sidebarContainers()}>{(item) => (
+						<Switch>
+							<Match when={item.kind === 'group' ? item.group : null}>
+								{(groupAccessor) => {
+									const group = groupAccessor();
+									const main = () => state.conversations.find((c) => c.id === group.mainConversationId);
+									const open = () => expandedGroups().has(group.id);
+									return (
+										<Collapsible
+											class={styles['tree-folder']}
+											headClass={styles['tree-folder-header']}
+											/* 折叠（默认）时这一行代表整个组：折叠 + 主会话选中 → 整行给选中底色（展开时由主会话行自己高亮） */
+											headClassList={{ [styles.active]: !open() && state.activeConversationId === group.mainConversationId }}
+											bodyClass={styles.treeItems}
+											open={open()}
+											onToggle={() => {
+												// 折叠时点这一栏 = 进主会话（展开交给小三角）；展开后点这一栏 = 收起来
+												if (open()) {
+													toggleGroup(group.id);
+													return;
+												}
+												const mainConv = main();
+												if (mainConv) actions.setActiveConversation(mainConv.id);
+											}}
+											onContextMenu={(e) => {
+												e.preventDefault();
+												// 菜单锚在最近的那一行：展开时整块很高，按整块定位会把菜单顶到很下面
+												const head = (e.target as HTMLElement).closest(`.${styles['tree-folder-header']}`);
+												openGroupMenu((head as HTMLElement | null) ?? (e.currentTarget as HTMLElement), group);
+											}}
+											head={
+												<>
+													<span
+														class={styles['tree-expand-indicator']}
+														onclick={(e) => {
+															e.stopPropagation();
+															toggleGroup(group.id);
+														}}
+													>
+														<ChevronIcon open={open()} />
+													</span>
+													<span class={styles['tree-folder-name']}>{group.name || main()?.title || '讨论组'}</span>
+													<span style="flex: 1; min-width: 4px;" />
+													<span class={styles['tree-folder-count']}>{compactTime(main()?.updatedAt ?? group.createdAt)}</span>
+												</>
+											}
+										>
 											<Show when={main()}>
 												{(mainConv) => <GroupConversationRow conv={mainConv()} badge="主" onMenu={openConversationMenu} />}
 											</Show>
@@ -509,110 +591,117 @@ export default function Sidebar() {
 											<Show when={group.members.length === 0}>
 												<div class={styles['tree-empty']}>（空组，右键添加会话）</div>
 											</Show>
-										</div>
-									</Show>
-								</div>
-							);
-						}}</For>
-					</Show>
-					<For each={state.folders}>{(folder) => {
-						const conversations = conversationsInFolder(folder.id);
-						return (
-							<div class={styles['tree-folder']}>
-								<div class={styles['tree-folder-header']} onclick={() => toggleFolder(folder.id)}>
-									<span class={styles['tree-expand-indicator']}>
-										<ChevronIcon open={expandedFolders().has(folder.id)} />
-									</span>
-									<span class={styles['tree-folder-name']}>{folderLabel(folder)}</span>
-									<span style="flex: 1; min-width: 4px;" />
-									<span class={styles['tree-folder-count']}>{conversations().length}</span>
-									<Show when={!folder.isLocal && expandedFolders().has(folder.id)}>
-										<button
-											class={styles['row-action']}
-											title="移除工作目录"
-											aria-label="移除工作目录"
-											onclick={(e) => {
-												e.stopPropagation();
-												actions.removeFolder(folder.id);
-											}}
-										>
-											<TrashIcon />
-										</button>
-									</Show>
-								</div>
-								<Show when={expandedFolders().has(folder.id)}>
-									<div class={styles.treeItems}>
-										<For each={conversations()}>{(conv) => {
-											const isActive = () => state.activeConversationId === conv.id;
-											const parentConversation = () => state.conversations.find((c) => c.id === conv.parentConversationId);
-											return (
-												<div
-													class={styles.treeItem}
-													classList={{
-														[styles.active]: isActive(),
-														// ⚠️ 只取**这个会话自己**的运行态（后端 activeRunners + 根实例 status），
-														[styles['is-running']]: conv.runStatus === 'running',
-														[styles['is-waiting']]: conv.runStatus === 'waiting',
-														[styles['is-unread']]: !isConversationAlive(conv) && isConversationUnread(conv.id),
-													}}
-													onclick={() => actions.setActiveConversation(conv.id)}
-													oncontextmenu={(e) => {
-														e.preventDefault();
-														openConversationMenu(e.currentTarget, conv);
-													}}
-													{...useTooltip([
-														conv.title,
-														conv.description || '',
-														// 子会话（平铺 + 标记）：悬浮能看到它是谁委托出来的
-														conv.parentConversationId
-															? `父会话：${state.conversations.find((c) => c.id === conv.parentConversationId)?.title ?? '（已删除）'}`
-															: '',
-														`创建：${getTimeString(new Date(conv.createdAt), false)}`,
-														`更新：${getTimeString(new Date(conv.updatedAt), false)}`,
-													].filter(Boolean).join('\n'), 'tr')}
-												>
-													<span class={styles['tree-item-marker']} />
-													<Show when={conv.parentConversationId}>
+										</Collapsible>
+									);
+								}}
+							</Match>
+							<Match when={item.kind === 'folder' ? item.folder : null}>
+								{(folderAccessor) => {
+									const folder = folderAccessor();
+									const conversations = conversationsInFolder(folder.id);
+									return (
+										<Collapsible
+											class={styles['tree-folder']}
+											headClass={styles['tree-folder-header']}
+											bodyClass={styles.treeItems}
+											open={expandedFolders().has(folder.id)}
+											onToggle={() => toggleFolder(folder.id)}
+											head={
+												<>
+													<span class={styles['tree-expand-indicator']}>
+														<ChevronIcon open={expandedFolders().has(folder.id)} />
+													</span>
+													<span class={styles['tree-folder-name']}>{folderLabel(folder)}</span>
+													<span style="flex: 1; min-width: 4px;" />
+													<span class={styles['tree-folder-count']}>{conversations().length}</span>
+													<Show when={!folder.isLocal && expandedFolders().has(folder.id)}>
 														<button
-															class={styles['tree-item-child']}
-															title={parentConversation() ? '跳转到父会话' : '父会话已删除'}
-															aria-label="跳转到父会话"
-															disabled={!parentConversation()}
+															class={styles['row-action']}
+															title="移除工作目录"
+															aria-label="移除工作目录"
 															onclick={(e) => {
 																e.stopPropagation();
-																const parent = parentConversation();
-																if (!parent) return;
-																setExpandedFolders((prev) => new Set(prev).add(parent.folderId));
-																actions.setActiveConversation(parent.id);
+																actions.removeFolder(folder.id);
 															}}
 														>
-															🔗
+															<TrashIcon />
 														</button>
 													</Show>
-													<span class={styles['tree-item-title']}>{conv.title}</span>
-													<span class={styles['tree-item-time']}>{compactTime(conv.updatedAt)}</span>
-													<button
-														class={styles['row-action']}
-														title="删除会话"
-														aria-label="删除会话"
-														onclick={(e) => {
-															e.stopPropagation();
-															actions.deleteConversation(conv.id);
+												</>
+											}
+										>
+											<For each={conversations()}>{(conv) => {
+												const isActive = () => state.activeConversationId === conv.id;
+												const parentConversation = () => state.conversations.find((c) => c.id === conv.parentConversationId);
+												return (
+													<div
+														class={styles.treeItem}
+														classList={{
+															[styles.active]: isActive(),
+															// ⚠️ 只取**这个会话自己**的运行态（后端 activeRunners + 根实例 status），
+															[styles['is-running']]: conv.runStatus === 'running',
+															[styles['is-waiting']]: conv.runStatus === 'waiting',
+															[styles['is-unread']]: !isConversationAlive(conv) && isConversationUnread(conv.id),
 														}}
+														onclick={() => actions.setActiveConversation(conv.id)}
+														oncontextmenu={(e) => {
+															e.preventDefault();
+															openConversationMenu(e.currentTarget, conv);
+														}}
+														{...useTooltip([
+															conv.title,
+															conv.description || '',
+															// 子会话（平铺 + 标记）：悬浮能看到它是谁委托出来的
+															conv.parentConversationId
+																? `父会话：${state.conversations.find((c) => c.id === conv.parentConversationId)?.title ?? '（已删除）'}`
+																: '',
+															`创建：${getTimeString(new Date(conv.createdAt), false)}`,
+															`更新：${getTimeString(new Date(conv.updatedAt), false)}`,
+														].filter(Boolean).join('\n'), 'tr')}
 													>
-														<TrashIcon />
-													</button>
-												</div>
-											);
-										}}</For>
-										<Show when={conversations().length === 0}>
-											<div class={styles['tree-empty']}>{searchText() ? '（无匹配会话）' : '（暂无会话）'}</div>
-										</Show>
-									</div>
-								</Show>
-							</div>
-						);
-					}}</For>
+														<span class={styles['tree-item-marker']} />
+														<Show when={conv.parentConversationId}>
+															<button
+																class={styles['tree-item-child']}
+																title={parentConversation() ? '跳转到父会话' : '父会话已删除'}
+																aria-label="跳转到父会话"
+																disabled={!parentConversation()}
+																onclick={(e) => {
+																	e.stopPropagation();
+																	const parent = parentConversation();
+																	if (!parent) return;
+																	setExpandedFolders((prev) => new Set(prev).add(parent.folderId));
+																	actions.setActiveConversation(parent.id);
+																}}
+															>
+																🔗
+															</button>
+														</Show>
+														<span class={styles['tree-item-title']}>{conv.title}</span>
+														<span class={styles['tree-item-time']}>{compactTime(conv.updatedAt)}</span>
+														<button
+															class={styles['row-action']}
+															title="删除会话"
+															aria-label="删除会话"
+															onclick={(e) => {
+																e.stopPropagation();
+																actions.deleteConversation(conv.id);
+															}}
+														>
+															<TrashIcon />
+														</button>
+													</div>
+												);
+											}}</For>
+											<Show when={conversations().length === 0}>
+												<div class={styles['tree-empty']}>{searchText() ? '（无匹配会话）' : '（暂无会话）'}</div>
+											</Show>
+										</Collapsible>
+									);
+								}}
+							</Match>
+						</Switch>
+					)}</For>
 				</div>
 
 				{/* 底部：运行时状态 + 设置 */}

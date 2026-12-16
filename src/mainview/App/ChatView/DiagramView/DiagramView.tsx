@@ -31,6 +31,7 @@ const KIND_LABEL: Record<TimelineBlock['kind'], string> = {
 	llm: 'LLM 调用',
 	reflection: '反思',
 	notice: '系统提醒',
+	compress: '上下文压缩',
 	tool: '工具调用',
 	delegate: '子 Agent',
 };

@@ -6,7 +6,7 @@
 
    本文件只做两件事：
      1. `buildPromptScope(ctx)` —— 把运行时状态整理成变量（唯一的作用域出口）；
-     2. `renderTemplate()`      —— 渲染模板。
+     2. `renderPrompt()`        —— 渲染模板（判空 + `renderTemplate()` + 收尾空换行整理）。
 
    模板语法（自写，零依赖）：
 
@@ -255,7 +255,7 @@ export interface PromptContext {
 	 * 由 Runner 在开跑时算好传进来 —— **不用进程 cwd 兜底**。
 	 */
 	runningDir: string;
-	/** 工具安全性档位（全局设置，Runner 开跑时固化）。提示词里以 {{ safety }} / {{#if safetyReadOnly}} 读 */
+	/** 工具安全性档位（全局设置，Runner 开跑时固化）。提示词里以 {{ safety }} / {{#if readOnly}} 读 */
 	safety: ToolSafety;
 	/** 会话目录 = **内务区**（ctx.json / requestLog.jsonl / backups/），不是模型作业区。缺省时对应变量为空串 */
 	conversationDir?: string;
@@ -434,7 +434,7 @@ export function roundsWarnLevel(limits: ModeLimits | undefined, roundsRemaining:
  * | `platform` `shell` `time` | 运行环境（`time` 每次渲染都变，别放进 system prompt） |
  * | `runningDir` `workspaceDir` `docsDir` `tmpDir` | 工作目录、临时工作空间与建议子目录 |
  * | `conversationDir` `backupsDir` `mtgBinaryDir` | 内务区、删除兜底目录、MTG 安装目录；`conversationDir` 缺省时相关变量为空串 |
- * | `safety` `safetyReadOnly` `safetyShellReview` `readOnly` | 工具安全性档位 |
+ * | `safety` `safetyShellReview` `readOnly` | 工具安全性档位 |
  * | `basePrompt` | 基座提示词（模板里不写这个占位符就不会出现在 system prompt 里） |
  * | `parentPrompt` `hasParentPrompt` | 父 Agent 下发的任务（子实例才有） |
  * | `tools` `hasTools` `hasTool` | 工具清单与 `hasTool.delegate` / `hasTool.shell` 之类的开关 |
@@ -484,6 +484,7 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 	const endedBackgroundTasks = backgroundTasks.filter((t) => t.status !== 'running');
 	const mcpSection = (ctx.mcpSection ?? '').trim();
 	const isSubAgent = !!agentInstance.parentAgentInstanceId;
+	const readOnly = isReadonlySafety(ctx.safety);
 
 	// ⭐ 轮数：一道上限、一个剩余量、一组互斥的警告电平。子 Agent 在独立 conversation 里跑，
 	//   它的轮数不进本会话的账，所以这里只需要 `instance.rounds`，不再有「本实例 / 总计」两套口径。
@@ -529,9 +530,8 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 		// ⚠️ 两者都**不再**回退 process.cwd()（那是 MTG 自己的安装目录）。
 		runningDir: ctx.runningDir || '(未指定)',
 		safety: ctx.safety,
-		safetyReadOnly: isReadonlySafety(ctx.safety),
 		safetyShellReview: ctx.safety === 'readonly-smart' || ctx.safety === 'smart',
-		readOnly: isReadonlySafety(ctx.safety),
+		readOnly,
 		...(ctx.conversationDir ? {
 			// conversationDir 是**内务区**（ctx.json / requestLog.jsonl / backups/），只读地告诉模型「别动」
 			conversationDir: ctx.conversationDir,
@@ -608,9 +608,7 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 	}
 
 	// stateChanged：把当前 scope 快照与上轮逐键比对，供 prompt.state.md 用 `{{#if stateChanged.xxx}}` 消费。
-	// **边沿语义**：只在值跟上轮不同时为真 —— 模板里判断「当前是什么状态」要用 `roundsWarn1` / `hasTodoList`
-	// 这类电平变量，别用 stateChanged。这里不提供 any：各块自己判断要不要出现，全都不出现时
-	// renderStatePrompt 渲染出空串，调用方自然就不拼这条消息。
+	// **边沿语义**：只在值跟上轮不同时为真 —— 模板里判断「当前是什么状态」要用 `roundsWarn1` / `hasTodoList` 这类电平变量，别用 stateChanged。这里不提供 any：各块自己判断要不要出现，全都不出现时 renderPrompt 渲染出空串，调用方自然就不拼这条消息。
 	const currentSnap: Record<string, string> = {};
 	for (const [k, v] of Object.entries(scope)) {
 		currentSnap[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
@@ -635,66 +633,13 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 // #region 主入口
 
 /**
- * 渲染某个实例的**头部** system prompt：**模板就是该 Agent 的 `prompt.md`**。
- * 返回空串时调用方**不应下发 system message**（「空」模式的 prompt.md 就是空的）。
+ * 所有模板出口共用的渲染：空模板 → 空串（调用方据此决定「这条消息不发」）。
+ * `prompt.md` / `prompt.state.md` / `reflection.md` / `compress*.md` 全部是模板，一律走 `renderTemplate` + `tidyTemplateText`
+ * 作用域由调用方建好传进来 —— 同一轮要渲染多份模板时只建一次。
  */
-export function renderSystemPrompt(ctx: PromptContext): string {
-	const template = ctx.def.prompt ?? '';
-	if (!template.trim()) return '';
-	return tidyTemplateText(renderTemplate(template, buildPromptScope(ctx)));
-}
-
-/**
- * 渲染动态状态提示词（`prompt.state.md`），仅在内容非空时由调用方拼入 LLM 请求尾部。
- * 不写入 instance.messages，以保持首条 system 消息不变从而利用 KV Cache。
- *
- * 返回渲染结果与新的快照（由调用方写回 instance.stateSnapshot）。
- */
-export function renderStatePrompt(ctx: PromptContext): { content: string; snapshot: Record<string, string> } {
-	const template = ctx.def.statePrompt ?? '';
-	if (!template.trim()) return { content: '', snapshot: {} };
-	const scope = buildPromptScope(ctx);
-	const content = tidyTemplateText(renderTemplate(template, scope));
-	const snapshot = (scope._stateSnapshot ?? {}) as Record<string, string>;
-	return { content, snapshot };
-}
-
-/**
- * 渲染反思轮的 system 提示词（`reflection.md`）。
- *
- * ⚠️ 2026-11-11 修：此前 `reflect()` 把 `resolveReflectionPrompt().text` **原文**直接当 system
- * 发给 LLM，文件里的 `{{!-- --}}` / `{{#if ...}}` 全都没渲染就进了模型。反思提示词与 system /
- * state 一样是模板，必须走同一套 `renderTemplate` + `tidyTemplateText`。
- *
- * 它复用 `buildPromptScope(ctx)`，所以模板里能读到 `{{ rounds }}` / `{{ roundsWarn1 }}` 等；
- * 但反思是**一次性的独立请求**，不写进 instance.messages，不影响缓存前缀。
- */
-export function renderReflectionPrompt(ctx: PromptContext, template: string): string {
-	if (!template.trim()) return '';
-	return tidyTemplateText(renderTemplate(template, buildPromptScope(ctx)));
-}
-
-/**
- * 渲染上下文压缩的 system 提示词（`compress.md`）：压缩那次独立 LLM 请求的首条消息。
- *
- * ⚠️ 与反思同一条教训：它是**模板**，必须走 `renderTemplate`，别把文件原文直接发给模型。
- * 作用域与 `prompt.md` 相同，模板里能读 `{{ agentName }}` / `{{ runningDir }}` / 模式参数等。
- */
-export function renderCompressPrompt(ctx: PromptContext, template: string): string {
-	if (!template.trim()) return '';
-	return tidyTemplateText(renderTemplate(template, buildPromptScope(ctx)));
-}
-
-/**
- * 渲染压缩完成后的首条 user 消息（`compressResult.md`）。
- *
- * 它产出的是「压缩之后模型看到的第一句话」：模板用 `{{ compressResult }}` 把 LLM 的总结插进去，
- * 其余变量同样是完整作用域。模板为空时退回总结原文，保证压缩结果不会丢。
- */
-export function renderCompressResultPrompt(ctx: PromptContext, template: string, compressResult: string): string {
-	if (!template.trim()) return compressResult;
-	const scope = { ...buildPromptScope(ctx), compressResult };
-	return tidyTemplateText(renderTemplate(template, scope));
+export function renderPrompt(scope: Record<string, unknown>, template: string | undefined, extra?: Record<string, unknown>): string {
+	if (!template?.trim()) return '';
+	return tidyTemplateText(renderTemplate(template, extra ? { ...scope, ...extra } : scope));
 }
 
 // #endregion

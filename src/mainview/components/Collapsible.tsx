@@ -30,6 +30,7 @@ export default function Collapsible(props: {
 	class?: string;
 	classList?: Record<string, boolean | undefined>;
 	headClass: string;
+	headClassList?: Record<string, boolean | undefined>;
 	bodyClass: string;
 	collapsibleClass?: string;	// 追加到过渡层 / 裁剪层的差异样式，基础动画由本组件提供
 	clipClass?: string;
@@ -55,6 +56,7 @@ export default function Collapsible(props: {
 		>
 			<div
 				class={props.headClass}
+				classList={props.headClassList ?? {}}
 				role="button"
 				tabindex="0"
 				aria-expanded={props.open}

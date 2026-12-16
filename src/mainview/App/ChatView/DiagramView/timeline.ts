@@ -13,6 +13,7 @@
  */
 
 import { requestRefOf, type RenderAgentNode, type RenderLlmBlock, type RenderToolSub } from '@mainview/logic/projection';
+import { COMPRESS_TRIGGER_HINT, COMPRESS_TRIGGER_LABEL } from '../RenderTree/shared';
 import type { AgentInstanceStatus, UsageEntry } from '@shared/agent';
 
 // #region 类型
@@ -20,7 +21,7 @@ import type { AgentInstanceStatus, UsageEntry } from '@shared/agent';
 export type AxisMode = 'real' | 'sequence';
 
 /** 块的语义种类（决定颜色深浅、右键菜单与详情结构，不决定轨道） */
-export type TimelineBlockKind = 'user' | 'llm' | 'reflection' | 'notice' | 'tool' | 'delegate';
+export type TimelineBlockKind = 'user' | 'llm' | 'reflection' | 'notice' | 'compress' | 'tool' | 'delegate';
 
 /** 悬浮卡片里的一行；value 允许带换行，视图按 pre-wrap 显示 */
 export interface DetailRow {
@@ -156,18 +157,19 @@ const INSTANT_TOOL_MS = 1;			// 工具耗时不超过这么长（编排类秒回
  * 所以只是不混进「LLM 响应」轨道，仍按耗时缩放。新增一种系统消息只需在此加一行定义。
  */
 const TRACK_DEFS: TrackDef[] = [
-	{ key: 'user', label: '用户消息', color: 'hsl(210 72% 48%)' },
-	{ key: 'llm', label: 'LLM 响应', color: 'hsl(160 58% 38%)' },
-	{ key: 'notice', label: '系统提醒', color: 'hsl(330 62% 50%)' },
-	{ key: 'reflection', label: '系统反思', color: 'hsl(305 55% 46%)' },
+	{ key: 'user', label: '用户消息', color: 'hsl(210 72% 50%)' },
+	{ key: 'llm', label: 'LLM 响应', color: 'hsl(160 58% 40%)' },
+	{ key: 'notice', label: '系统提醒', color: 'hsl(345 65% 55%)' },
+	{ key: 'reflection', label: '系统反思', color: 'hsl(15 55% 50%)' },
+	{ key: 'compress', label: '上下文压缩', color: 'hsl(48 72% 42%)' },
 	{ key: 'tool:child', label: '子 Agent', color: 'hsl(275 60% 55%)' },
 	{ key: 'tool:file-view', label: '文件查看', color: 'hsl(195 62% 42%)' },
 	{ key: 'tool:file-edit', label: '文件编辑', color: 'hsl(28 78% 48%)' },
 	{ key: 'tool:shell', label: '命令', color: 'hsl(48 72% 42%)' },
 	{ key: 'tool:background', label: '后台任务', color: 'hsl(65 55% 38%)' },
 	{ key: 'tool:web', label: '联网', color: 'hsl(185 55% 38%)' },
-	{ key: 'tool:ask', label: '提问', color: 'hsl(320 55% 48%)' },
-	{ key: 'tool:todo', label: '待办', color: 'hsl(240 40% 55%)' },
+	{ key: 'tool:ask', label: '提问', color: 'hsl(315 55% 48%)' },
+	{ key: 'tool:todo', label: '待办', color: 'hsl(105 40% 45%)' },
 ];
 
 const TRACK_BY_KEY = new Map(TRACK_DEFS.map((def) => [def.key, def]));
@@ -305,7 +307,7 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 
 	for (const entry of node.blocks) {
 		// ① 讨论组公告（建组 / 移除）：瞬时系统事件，落 notice 轨道。
-		//    ⚠️ 必须先拦下：下面 ④ 把没匹配到的块一律当 RenderLlmBlock 解析，system 没有 subBlocks 会直接抛错。
+		//    ⚠️ 必须先拦下：下面 ⑤ 把没匹配到的块一律当 RenderLlmBlock 解析，system 没有 subBlocks 会直接抛错。
 		if (entry.type === 'system') {
 			push({
 				key: `${path}/${entry.key}`, kind: 'notice', trackKey: 'notice', label: clip(entry.content),
@@ -361,6 +363,32 @@ function buildGroup(node: RenderAgentNode, path: string, depth: number): GroupBu
 				startAt: entry.updatedAt, endAt: Math.max(entry.updatedAt, child.group.spanEnd), timed: false,
 				detail: [{ label: '子 Agent', value: `${entry.node.agentName} · ${entry.node.task ?? ''}` }],
 				childKeys: [childKey], seqStart: 0, seqSlots: 1, axisX: 0, axisWidth: 0,
+			});
+			continue;
+		}
+
+		// ④.b 上下文压缩（交接总结）：它本身也是一次独立的 LLM 调用，账本 / 耗时照常带上、按耗时缩放；
+		//     老会话或流式生成中（`pending`）没有账本，自然降级成瞬时点。它没有子块，别落进下面的 LLM 兜底分支。
+		if (entry.type === 'compress') {
+			const trigger = COMPRESS_TRIGGER_LABEL[entry.trigger] ?? entry.trigger;
+			const hint = COMPRESS_TRIGGER_HINT[entry.trigger];
+			const usage = longestUsage(entry.usages);
+			const durationMs = usage?.durationMs ?? 0;
+			const compressEnd = entry.updatedAt;
+			const ref = requestRefOf(entry, node.conversationId);
+			const compressDetail: DetailRow[] = [{ label: '触发', value: hint ? `${trigger}（${hint}）` : trigger }];
+			if (entry.pending) compressDetail.push({ label: '状态', value: '正在生成交接总结…' });
+			if (usageLines(entry.usages)) compressDetail.push({ label: '请求', value: usageLines(entry.usages) });
+			if (entry.content.trim()) compressDetail.push({ label: '交接总结', value: clip(entry.content) });
+			push({
+				key: `${path}/${entry.key}`, kind: 'compress', trackKey: 'compress',
+				label: `上下文压缩 · ${trigger}`,
+				conversationId: ref?.conversationId ?? node.conversationId,
+				startAt: durationMs > 0 ? compressEnd - durationMs : compressEnd, endAt: compressEnd, timed: durationMs > 0,
+				detail: compressDetail,
+				copyText: entry.content,
+				logId: ref?.logId, usageSeq: ref?.seq,
+				childKeys: [], seqStart: 0, seqSlots: 1, axisX: 0, axisWidth: 0,
 			});
 			continue;
 		}

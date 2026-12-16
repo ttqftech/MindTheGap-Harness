@@ -126,12 +126,6 @@
 	flex-direction: column;
 	gap: 2px;
 	padding: 2px 8px 8px;
-	.treeGroupLabel {
-		padding: 6px 3px 2px 6px;
-		font-family: var(--font-mono);
-		font-size: var(--fs-xxs);
-		color: var(--text-secondary);
-	}
 	.tree-folder {
 		display: flex;
 		flex-direction: column;
@@ -149,14 +143,33 @@
 			&:hover {
 				background-color: var(--bg-hover);
 			}
+			/* 小三角自己 hover 时只点亮它，整行不跟着变色（:has 特异性更高，能压住上面的 &:hover） */
+			&:has(.tree-expand-indicator:hover) {
+				background-color: transparent;
+			}
+			/* 组折叠时这一行代表整个组：选中主会话就给它选中底色 */
+			&.active {
+				background-color: var(--bg-active);
+			}
+			/* 选中底色优先级最高，别被「小三角 hover 只亮自己」的规则抹掉 */
+			&.active:has(.tree-expand-indicator:hover) {
+				background-color: var(--bg-active);
+			}
 			.tree-expand-indicator {
 				display: inline-flex;
 				align-items: center;
 				justify-content: center;
-				width: 11px;
-				height: 11px;
+				width: 20px;
+				height: 20px;
+				margin: 0 -5px;
 				flex-shrink: 0;
+				border-radius: var(--r-xs);
 				color: var(--text-secondary);
+				cursor: pointer;
+				transition: background-color var(--dur-fast);
+				&:hover {
+					background-color: var(--bg-hover);
+				}
 			}
 			.tree-folder-name {
 				font-size: var(--fs-s);

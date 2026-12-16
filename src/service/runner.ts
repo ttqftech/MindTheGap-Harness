@@ -30,7 +30,7 @@ import { conversations, ensureConversationDir, getConversationCtxById, settings,
 import { readAttachmentBase64, attachmentExists } from './attachments';
 import { normalizeInterjections, hasUnansweredInterjection } from './interjections';
 import { logMsg } from '../shared/utils';
-import { renderSystemPrompt, renderStatePrompt, renderReflectionPrompt, renderCompressPrompt, renderCompressResultPrompt, roundsWarnLevel } from './prompt';
+import { buildPromptScope, renderPrompt, roundsWarnLevel } from './prompt';
 import { applyModeVars, resolveModeVars, type ModeParamSelections } from '../shared/modeParams';
 import { normalizeSafety } from './safety';
 import { executeTool, getBuiltinToolNames, getToolsForAgentInstance, toLlmTools, type AgentTool, type ToolContext, type ToolLlmRequest, type ToolLlmResult, type TodoListWriteArgs } from './tools';
@@ -868,8 +868,8 @@ export class AgentRunner {
 			return false;
 		}
 
-		const promptCtx = this.buildPromptContext(instance, []);
-		const system = renderCompressPrompt(promptCtx, def.compressPrompt);
+		const scope = buildPromptScope(this.buildPromptContext(instance, []));
+		const system = renderPrompt(scope, def.compressPrompt);
 		// 压缩看的是「模型此刻会看到的上下文」：有旧的压缩记录就带上它的重建前缀，不重复总结更早的历史
 		const history = toLlmMessages(instance.messages, { compress: this.lastCompressPrefix(instance) });
 		const middle = compressHistoryMessages(history);
@@ -951,7 +951,7 @@ export class AgentRunner {
 				this.emitStream({ type: 'message_appended', agentInstanceId: instance.agentInstanceId, entry: notice });
 				return false;
 			}
-			const resultPrompt = renderCompressResultPrompt(promptCtx, def.compressResultPrompt, summary);
+			const resultPrompt = renderPrompt(scope, def.compressResultPrompt, { compressResult: summary }) || summary;	// 模板为空时退回总结原文，保证压缩结果不丢
 			const systemForRebuild = instance.messages[0]?.role === 'system'
 				? instance.messages[0].content
 				: this.buildSystemPrompt(instance, getToolsForAgentInstance(instance, def, this.mode, this.safety));
@@ -1072,7 +1072,9 @@ export class AgentRunner {
 			// 收尾轮不给工具：手上没有工具，它就只能输出文本 —— 也就只能交代，不可能又开工一轮
 			const tools = isLastCall && ROUNDS_LAST_CALL_STRIP_TOOLS ? [] : getToolsForAgentInstance(instance, def, this.mode, this.safety);
 
-			const systemPrompt = this.buildSystemPrompt(instance, tools);
+			// 作用域每轮只建一次：system 与 state 共用同一份（省掉一次 buildPromptContext 的 syncBackgroundTasks / getModeLimits / 子实例扫描，以及 buildPromptScope 的全量快照比对）
+			const scope = buildPromptScope(this.buildPromptContext(instance, tools));
+			const systemPrompt = renderPrompt(scope, def.prompt);
 			// 空 prompt → 不下发 system message（「空」模式的 prompt.md 就是空的）
 			if (systemPrompt.trim()) {
 				if (instance.messages[0]?.role === 'system') {
@@ -1083,14 +1085,17 @@ export class AgentRunner {
 			} else if (instance.messages[0]?.role === 'system') {
 				instance.messages.shift();
 			}
+			// 系统消息落位后刷新一次用量：state 模板里的 ctxWarn1/2/3 要看到「含首条 system 的上下文」。只重算这一个字段（读最后一次 usage + 之后几条消息），不重建整个作用域。
+			scope.contextUsage = this.contextUsageRatio(instance);
 
 			const requireReason = def.ability.requireReason !== false;
 			const llmTools = toLlmTools(tools, requireReason);
 
 			// 动态状态：渲染 prompt.state.md，非空则拼入本次 LLM 请求尾部（不写入 instance.messages）。
 			// `contextUsage` 在这里传真值，模板里 ctxWarn1/2/3 才会按用量亮起、告诉模型该调 compress_context。
-			const promptCtx = this.buildPromptContext(instance, tools);
-			const { content: stateContent, snapshot } = renderStatePrompt(promptCtx);
+			const stateContent = renderPrompt(scope, def.statePrompt);
+			
+			const snapshot = stateContent ? (scope._stateSnapshot ?? {}) as Record<string, string> : {};	// 状态模板为空 → 内容与快照都置空（与旧 renderStatePrompt 语义一致）
 			const llmMessages = toLlmMessages(instance.messages, {
 				conversationId: this.conversationId,
 				supportsImage: this.model?.supportsImage,
@@ -1947,7 +1952,7 @@ export class AgentRunner {
 		const def = this.getAgentDefinitionByInstance(instance);
 		const template = resolveReflectionPrompt(this.mode, def)?.text ?? '';
 		if (!template.trim()) return { text: '' };
-		const prompt = renderReflectionPrompt(this.buildPromptContext(instance, []), template);
+		const prompt = renderPrompt(buildPromptScope(this.buildPromptContext(instance, [])), template);
 		if (!prompt.trim()) return { text: '' };
 
 		const lastUser = [...instance.messages].reverse().find((m) => m.role === 'user')?.content?.trim() ?? '';
@@ -2142,7 +2147,8 @@ export class AgentRunner {
 	}
 
 	private buildSystemPrompt(instance: AgentInstance, tools: AgentTool[]): string {
-		return renderSystemPrompt(this.buildPromptContext(instance, tools));
+		const ctx = this.buildPromptContext(instance, tools);
+		return renderPrompt(buildPromptScope(ctx), ctx.def.prompt);
 	}
 
 	private mcpSectionFor(tools: AgentTool[]): string {
