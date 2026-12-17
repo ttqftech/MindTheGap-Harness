@@ -15,7 +15,7 @@ import type { UserConfig } from '@shared/agent';
 import { sha256Hex } from '@shared/sha256';
 import { getUsers, setUsers as saveUsers } from '@mainview/bridges/agentBridge';
 import { flashServiceWriting, flashServiceSaved, flashServiceFailed } from '@mainview/logic/settingsSaveFeedback';
-import { PageHeader, TableAction, StatusText } from './SettingsCommon';
+import { PageHeader, StatusText } from './SettingsCommon';
 import common from './SettingsCommon.module.css';
 
 export function UsersTab() {
@@ -142,10 +142,12 @@ export function UsersTab() {
 														}}
 													/>
 													<Show when={canEdit() && user.passkey}>
-														<TableAction label="清除" onclick={() => {
+														<ffbox-button size="small" type="noBg" onclick={() => {
 															setUserList(index(), 'passkey', '');
 															void autoSave();
-														}} />
+														}}>
+															×
+														</ffbox-button>
 													</Show>
 												</div>
 											</td>
@@ -173,7 +175,9 @@ export function UsersTab() {
 											<td>
 												<div class={common.tableActions}>
 													<Show when={canEdit() && !isAdmin()}>
-														<TableAction label="删除" danger onclick={() => removeUser(index())} />
+														<ffbox-button size="small" type="danger" onclick={() => removeUser(index())}>
+															🗑️
+														</ffbox-button>
 													</Show>
 												</div>
 											</td>

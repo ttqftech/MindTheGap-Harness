@@ -30,6 +30,7 @@
 			"file_delete",
 			"file_rename",
 			"shell",
+			"use_skill",
 			"ask_user",
 			"web_fetch",
 			"web_search",
@@ -76,6 +77,7 @@
 						"visibleTools": [
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
+							"use_skill",
 							"compress_context",
 							"ask_user",
 							"web_fetch", "web_search",
@@ -106,6 +108,7 @@
 						"visibleTools": [
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
+							"use_skill",
 							"compress_context",
 							"ask_user",
 							"web_fetch", "web_search",
@@ -137,6 +140,7 @@
 						"visibleTools": [
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
+							"use_skill",
 							"compress_context",
 							"ask_user",
 							"web_fetch", "web_search",
@@ -172,6 +176,7 @@
 						"visibleTools": [
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
+							"use_skill",
 							"compress_context",
 							"ask_user",
 							"web_fetch", "web_search",
@@ -208,6 +213,7 @@
 						"visibleTools": [
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
+							"use_skill",
 							"compress_context",
 							"ask_user",
 							"web_fetch", "web_search",

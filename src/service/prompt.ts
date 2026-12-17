@@ -20,7 +20,7 @@
    ========================================================================== */
 
 import { join } from 'node:path';
-import type { AgentDefinition, AgentInstance, BackgroundTask, ModeDefinition, ModeLimits, ToolSafety } from '@shared/agent';
+import type { AgentDefinition, AgentInstance, BackgroundTask, ModeDefinition, ModeLimits, SkillDefinition, ToolSafety } from '@shared/agent';
 import { isReadonlySafety } from './safety';
 
 // #region 模板引擎
@@ -279,6 +279,12 @@ export interface PromptContext {
 	backgroundTasks?: BackgroundTask[];
 	/** MCP 外部工具说明（按策略过滤后的） */
 	mcpSection?: string;
+	/**
+	 * 全局启用的 skill 列表（默认全开，减掉 settings.disabledSkills）。
+	 * ⚠️ 只注入 name + description + id —— **不注入正文**。
+	 * 正文 / 脚本 / 参考文件由模型按需调用 use_skill 工具读取（对齐 Agent Skills 行业做法，省上下文）。
+	 */
+	skills?: SkillDefinition[];
 }
 
 /**
@@ -587,6 +593,11 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 		// MCP
 		mcpSection,
 		hasMcp: !!mcpSection,
+
+		// Skill：只暴露 name + description + id，正文交给 use_skill 工具按需读取。
+		// 显式挑字段，别把 body / scripts / references / dir 整份透给模板，免得全文又漏进提示词。
+		skills: (ctx.skills ?? []).map((s) => ({ id: s.id, name: s.name, description: s.description })),
+		hasSkills: (ctx.skills ?? []).length > 0,
 
 		// 后台任务（结束通知由 Runner 直接拼尾部 system 消息，模板只用得到「当前状态」）
 		backgroundTasks,

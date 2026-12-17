@@ -26,6 +26,7 @@ import { callLlm, LlmEmptyResponseError } from './llm/model';
 import { callLlmStructured } from './llm/structured';
 import { mcpManager } from './mcp/manager';
 import { getMode, isLoaded, listModes, loadAllPlugins, resolveReflectionPrompt } from './plugins/loader';
+import { getEnabledSkills, isSkillLoaded, reloadSkills } from './skills/loader';
 import { conversations, ensureConversationDir, getConversationCtxById, settings, snapshot } from './storage';
 import { readAttachmentBase64, attachmentExists } from './attachments';
 import { normalizeInterjections, hasUnansweredInterjection } from './interjections';
@@ -2142,6 +2143,7 @@ export class AgentRunner {
 			todoList: this.ctx.todoList,
 			backgroundTasks: this.ctx.backgroundTasks ?? [],
 			mcpSection: this.mcpSectionFor(tools),
+			skills: getEnabledSkills(settings.disabledSkills),	// 全局启用的 skill（默认全开，减掉 settings.disabledSkills）；提示词只注入 name+description
 			contextUsage: this.contextUsageRatio(instance),
 		};
 	}
@@ -2273,6 +2275,21 @@ export function ensurePluginsLoaded(): void {
 		else logMsg(`[Plugins][warn] ${where ? `${where}: ` : ''}${err.message}`);
 	}
 	logMsg(`[Plugins] 已加载 ${result.modes.length} 个模式：${result.modes.map((m) => m.id).join(', ')}`);
+
+	// Skill 独立装载（与插件无关）：扫描 ~/.mindthegap-harness/skills + ~/.agents/skills
+	ensureSkillsLoaded();
+}
+
+/** 确保 skill 已加载（首次调用时装载一次） */
+export function ensureSkillsLoaded(): void {
+	if (isSkillLoaded()) return;
+	const result = reloadSkills();
+	for (const err of result.errors) {
+		if (err.level === 'error') logMsg.error(`[Skills] ${err.skillId ? `${err.skillId}: ` : ''}${err.message}`);
+		else logMsg(`[Skills][warn] ${err.skillId ? `${err.skillId}: ` : ''}${err.message}`);
+	}
+	const names = result.skills.map((s) => s.id).join(', ');
+	logMsg(`[Skills] 已加载 ${result.skills.length} 个 skill${names ? `：${names}` : ''}`);
 }
 
 /**

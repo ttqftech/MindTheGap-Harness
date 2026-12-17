@@ -153,9 +153,9 @@ export function McpTab() {
 				<table class={common.table}>
 					<thead>
 						<tr>
-							<th style={{ width: '18%' }}>状态 · 启用</th>
 							<th style={{ width: '18%' }}>名称</th>
-							<th style={{ width: '12%' }}>传输</th>
+							<th style={{ width: '18%' }}>状态 · 启用</th>
+							<th style={{ width: '10%' }}>传输</th>
 							<th style={{ width: '36%' }}>命令 / 地址 · 工具</th>
 							<th style={{ width: '16%', 'text-align': 'right' }}>操作</th>
 						</tr>
@@ -168,6 +168,7 @@ export function McpTab() {
 								return (
 									<>
 										<tr classList={{ [common.tableOpen]: editing()?.id === s.id }}>
+											<td><div class={common.tableStrong}>{s.name}</div></td>
 											<td>
 												<div class={common.inlineControls}>
 													<StatusText kind={!s.enabled ? 'muted' : connected() ? 'ok' : 'error'} dot>
@@ -179,7 +180,6 @@ export function McpTab() {
 													/>
 												</div>
 											</td>
-											<td><div class={common.tableStrong}>{s.name}</div></td>
 											<td><span class={common.badge}>{s.transport}</span></td>
 											<td>
 												<div class={`${common.tableUrl} ${common.tableMono}`}>

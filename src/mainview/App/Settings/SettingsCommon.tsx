@@ -148,28 +148,6 @@ export function RadioSwitch<T extends string>(props: {
 	);
 }
 
-/** 表格操作列的文字按钮：常态是链接色，删除只在 hover 时变危险色 */
-export function TableAction(props: {
-	label: string;
-	danger?: boolean;
-	disabled?: boolean;
-	title?: string;
-	onclick: () => void;
-}) {
-	return (
-		<button
-			type="button"
-			class={common.tableAction}
-			classList={{ [common.tableActionDanger]: props.danger }}
-			title={props.title}
-			disabled={props.disabled}
-			onclick={props.onclick}
-		>
-			{props.label}
-		</button>
-	);
-}
-
 /**
  * 表格行内展开：与 RenderTree 的 Collapsible 同款高度折叠（`grid-template-rows: 0fr ↔ 1fr`）。
  * 内容是按需挂载的（不像消息块那样常驻），所以展开时要等 0fr 的起始帧渲染出来再置 data-open，

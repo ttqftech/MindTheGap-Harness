@@ -245,6 +245,7 @@ const defaultSettings: ServiceSettings = {
 	media: { ...DEFAULT_MEDIA_SETTINGS },
 	folders: [{ id: 'local', isLocal: true }],
 	mcpServers: defaultMcpServers(),
+	disabledSkills: [],	// skill 默认全开，这里只记被禁用的 id（与会话无关，全局一份）
 	// 默认只有一个「空用户名 = 管理员、无密码、全权限」的账号（见 auth.ts）。
 	// 老 settings.json 没有这个键时也会走这里；用户在设置页建了账号之后就以磁盘为准。
 	users: defaultUsers(),

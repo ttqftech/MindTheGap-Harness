@@ -6,7 +6,7 @@
  * 所有 Agent 相关操作（会话、设置、运行、流式）全部走此 bridge。
  */
 
-import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, DiscussionGroup, GroupConfigPatch, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UserConfig } from '@shared/agent';
+import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, DiscussionGroup, GroupConfigPatch, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UserConfig, SkillDefinition, SkillCatalog } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { sha256Hex } from '@shared/sha256';
 
@@ -882,6 +882,54 @@ export async function reloadPlugins(): Promise<{ ok: boolean; modes?: string[]; 
 		return await httpFetch('/api/plugins/reload', { method: 'POST' });
 	} catch (e: any) {
 		return { ok: false, errors: [{ level: 'error', message: e?.message ?? String(e) }] };
+	}
+}
+
+// #region Skill（通用能力包，与插件无关）
+
+/** skill 目录 + 全局启用状态（一份数据，前端整体存） */
+export async function getSkills(): Promise<SkillCatalog> {
+	try {
+		const res = await httpFetch<SkillCatalog & { errors: unknown[] }>('/api/skills');
+		return {
+			skills: res.skills ?? [],
+			disabledSkills: res.disabledSkills ?? [],
+			mindthegapDir: res.mindthegapDir ?? '',
+			globalDir: res.globalDir ?? '',
+		};
+	} catch {
+		return { skills: [], disabledSkills: [], mindthegapDir: '', globalDir: '' };
+	}
+}
+
+/** 单个 skill 的完整定义（含 SKILL.md 正文与脚本路径），前端点开卡片看说明时取 */
+export async function getSkill(id: string): Promise<SkillDefinition | null> {
+	try {
+		return await httpFetch<SkillDefinition>(`/api/skills/${encodeURIComponent(id)}`);
+	} catch {
+		return null;
+	}
+}
+
+/** 重载 skill（用户目录新增 / 删改后即时生效） */
+export async function reloadSkills(): Promise<{ ok: boolean; skills: string[]; errors: unknown[]; overridden: string[] }> {
+	try {
+		return await httpFetch('/api/skills/reload', { method: 'POST' });
+	} catch (e: any) {
+		return { ok: false, skills: [], errors: [{ level: 'error', message: e?.message ?? String(e) }], overridden: [] };
+	}
+}
+
+/** 删除一个用户 skill（移到 skills-trash/，可恢复），随后立刻重载 */
+export async function deleteSkill(id: string): Promise<{ ok: boolean; error?: string; trashedTo?: string }> {
+	try {
+		return await httpFetch('/api/skills/delete', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ id }),
+		});
+	} catch (e: any) {
+		return { ok: false, error: e?.message ?? String(e) };
 	}
 }
 

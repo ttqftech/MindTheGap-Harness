@@ -1,0 +1,50 @@
+/* ==========================================================================
+   技能 Tab — skill 目录 + 按会话激活开关（表格样式）
+
+   表格骨架（表头 / 行高 / 横线 / 操作列）全部吃 SettingsCommon.module.css 的令牌，
+   这里只放 skill 专属的四处：
+     .tableDesc   说明列单行截断 + hover title
+     .badgeUser   mindTheGap 私有来源徽章（与全局的中性徽章拉开）
+     .detail      展开行容器（内边距）
+     .detailBody  SKILL.md 正文（等宽、保留换行、限高滚动）
+   ========================================================================== */
+
+.tableDesc {
+	font-size: var(--fs-xs);
+	color: var(--text-secondary);
+	line-height: 1.5;
+	max-height: 2.7em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: normal;
+	/* 超出一行时靠 title 看全文 */
+}
+
+.badgeUser {
+	background-color: var(--accent-soft);
+	color: var(--accent);
+	border-color: var(--accent-soft-border);
+}
+
+.detail {
+	padding: 14px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+
+.detailBody {
+	margin: 0;
+	padding: 12px 14px;
+	max-height: 320px;
+	overflow: auto;
+	background-color: var(--bg-sub1);
+	border: 1px solid var(--border);
+	border-radius: var(--r-md);
+	font-family: var(--font-mono);
+	font-size: var(--fs-xs);
+	line-height: 1.6;
+	color: var(--text-primary);
+	white-space: pre-wrap;
+	word-break: break-word;
+}

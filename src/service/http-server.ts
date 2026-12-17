@@ -24,6 +24,7 @@ import { summarizeConversationTitle } from './title';
 import { ensureMockServer, MOCK_SCENARIOS, setMockScenario } from './llm/mock';
 import { clearRequests, readRequest, readRequests, setRequestLogOptions } from './llm/requestLog';
 import { deleteUserPlugin, getLoadErrors, listModes, listPlugins, loadAllPlugins, resolveUserPluginsDir, saveModeJson } from './plugins/loader';
+import { deleteUserSkill, getSkill, getSkillLoadErrors, isSkillLoaded, listSkills, reloadSkills, resolveGlobalSkillsDir, resolveMindthegapSkillsDir } from './skills/loader';
 import { mcpManager } from './mcp/manager';
 import * as background from './background';
 import { settings, conversations, conversationMetas, getConversationCtxById, createConversation, getFolderExtraInfo, snapshot, defaultMcpServers, flushAll } from './storage';
@@ -346,6 +347,67 @@ export function startHttpServer(options: { channel?: string } = {}) {
 				}
 				logMsg(`[HttpServer] 已保存 mode.json：${id}`);
 				sendJson(res, 200, { ok: true, mode: result.mode ? toModeSummary(result.mode) : null });
+				return;
+			}
+
+			// #endregion
+
+			// #region Skill（通用能力包，与插件平行）
+
+			/**
+			 * 已加载的 skill 列表（摘要：不含正文，正文在 /api/skills/:id 里）。
+			 * 前端据此渲染「已安装 skill」卡片与激活开关。
+			 */
+			if (req.method === 'GET' && path === '/api/skills') {
+				agentRunner.ensureSkillsLoaded();
+				sendJson(res, 200, {
+					skills: listSkills().map((s) => ({
+						id: s.id,
+						name: s.name,
+						description: s.description,
+						trigger: s.trigger,
+						source: s.source,
+						scripts: s.scripts.map((x) => x.name),
+						references: s.references,
+					})),
+					errors: getSkillLoadErrors(),
+					disabledSkills: snapshot(settings.disabledSkills ?? []),
+					mindthegapDir: resolveMindthegapSkillsDir(),
+					globalDir: resolveGlobalSkillsDir(),
+			});
+				return;
+			}
+
+			/** 单个 skill 全文（含正文与脚本路径），供前端渲染说明 / 让用户确认激活 */
+			if (req.method === 'GET' && path.startsWith('/api/skills/')) {
+				const id = decodeURIComponent(path.slice('/api/skills/'.length));
+				const skill = getSkill(id);
+				if (!skill) {
+					sendJson(res, 404, { ok: false, error: `skill 不存在: ${id}` });
+					return;
+				}
+				sendJson(res, 200, skill);
+				return;
+			}
+
+			// 重载 skill（用户目录新增/删改 skill 后让列表与模式表即时生效）
+			if (req.method === 'POST' && path === '/api/skills/reload') {
+				const result = reloadSkills();
+				logMsg(`[HttpServer] skill 已重新加载：${result.skills.map((s) => s.id).join(', ')}`);
+				sendJson(res, 200, { ok: true, skills: result.skills.map((s) => s.id), errors: result.errors, overridden: result.overridden });
+				return;
+			}
+
+			// 删除一个用户 skill（移到 skills-trash/，可恢复），随后立刻重载
+			if (req.method === 'POST' && path === '/api/skills/delete') {
+				const body = await readBody(req);
+				const { id } = JSON.parse(body || '{}') as { id?: string };
+				const result = id ? deleteUserSkill(id) : { ok: false, error: '缺少 skill id' };
+				if (!result.ok) {
+					sendJson(res, 400, result);
+					return;
+				}
+				sendJson(res, 200, { ok: true, ...reloadSkills(), trashedTo: result.trashedTo });
 				return;
 			}
 
@@ -795,6 +857,14 @@ export function startHttpServer(options: { channel?: string } = {}) {
 					}
 					settings.folders = patch.folders;
 					keys.push('folders');
+				}
+				if (patch.disabledSkills !== undefined) {
+					if (!Array.isArray(patch.disabledSkills) || !patch.disabledSkills.every((v) => typeof v === 'string')) {
+						sendJson(res, 400, { ok: false, error: 'disabledSkills 必须是字符串数组' });
+						return;
+					}
+					settings.disabledSkills = patch.disabledSkills;
+					keys.push('disabledSkills');
 				}
 				sendJson(res, 200, { ok: true, keys });
 				return;

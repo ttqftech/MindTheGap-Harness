@@ -13,7 +13,7 @@
 import { createStore, produce } from 'solid-js/store';
 import { localSettings, isElectrobunEnv } from '@mainview/bridges/localBridge';
 import * as agentBridge from '@mainview/bridges/agentBridge';
-import type { AgentCtx, ChatConfig, ConversationMeta, ConversationRunStatus, DiscussionGroup, GroupConfigPatch, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, VideoQuality } from '@shared/agent';
+import type { AgentCtx, ChatConfig, ConversationMeta, ConversationRunStatus, DiscussionGroup, GroupConfigPatch, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, SkillCatalog, VideoQuality } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { createEmptyOverlay, mergeOverlayCtx, type OverlayCtx } from '@mainview/logic/projection';
@@ -89,7 +89,7 @@ export interface AuthState {
 }
 
 /** 设置面板的 Tab id。分组（本机 / 服务）见 App/Settings/Settings.tsx */
-export type SettingsTabId = '外观' | '用量' | '服务' | '模型' | '媒体' | '提示词' | '插件 / 模式' | 'MCP' | '用户管理';
+export type SettingsTabId = '外观' | '用量' | '服务' | '模型' | '媒体' | '提示词' | '插件 / 模式' | 'MCP' | '用户管理' | '技能';
 
 export type UIState = {
 	leftSidebarWidth: number;
@@ -116,6 +116,7 @@ export type AppState = {
 	chatConfig: ChatConfig;	// 当前会话（或空白态草稿）的聊天配置 —— 模式 / 模型 / 强度 / 安全性，切会话从后端列表的 meta 读回，改 chip 时 PUT 回该会话
 	chatDefaults: ChatConfig;	// 全局「新会话默认模板」（后端 settings.chatDefaults）；新建会话时克隆成 chatConfig
 	modes: ModeSummary[];	// 插件提供的全部模式（聚合自 GET /api/modes）
+	skillCatalog: SkillCatalog;	// skill 目录 + 两个扫描路径 + 全局禁用列表（一份数据，来自 GET /api/skills）
 	basePrompt: string;	// 基座提示词（由各 Agent 的 prompt.md 用 {{ basePrompt }} 决定是否内嵌），后端 settings.basePrompt 的镜像。没有默认值，没填就是空串
 	serviceHealth: ServiceHealth | null;	// Agent Service 自报的构建 / 运行信息（GET /api/health）；服务不可达时为 null
 	auth: AuthState;	// 登录态与 Service 连接（逻辑在 `logic/authController.ts`，这里只存界面要用的镜像）
@@ -171,6 +172,7 @@ export const defaultState: AppState = {
 	chatConfig: cloneChatConfig(DEFAULT_CHAT_CONFIG),
 	chatDefaults: cloneChatConfig(DEFAULT_CHAT_CONFIG),
 	modes: [],
+	skillCatalog: { skills: [], disabledSkills: [], mindthegapDir: '', globalDir: '' },
 	basePrompt: '',
 	serviceHealth: null,
 	auth: {
@@ -405,6 +407,7 @@ function collectSettingsPatch(): SettingsPatch {
 		basePrompt: state.basePrompt,
 		media: state.media,
 		folders: state.folders,
+		disabledSkills: state.skillCatalog.disabledSkills,
 	})) as SettingsPatch;
 }
 
@@ -489,12 +492,13 @@ export async function loadBackendState(): Promise<void> {
 	console.log('[Store] Harness 设置正在从 Agent Service 读取');
 
 	// ⭐ 一次快照读取代原来 8 个并行的 settings GET；另外几个本来就不是设置类接口
-	const [settingsSnapshot, modes, conversations, groups, serviceHealth] = await Promise.all([
+	const [settingsSnapshot, modes, conversations, groups, serviceHealth, skills] = await Promise.all([
 		agentBridge.getSettingsSnapshot(),
 		agentBridge.getModes(),
 		agentBridge.getConversations(),
 		agentBridge.getGroups(),
 		agentBridge.health(),
+		agentBridge.getSkills(),
 	]);
 
 	if (settingsSnapshot) {
@@ -509,6 +513,7 @@ export async function loadBackendState(): Promise<void> {
 		setState('mock', settingsSnapshot.mock);
 	}
 	setState('modes', modes);
+	setState('skillCatalog', skills);
 	setState('groups', groups);
 	setState('serviceHealth', serviceHealth);
 	// 默认模式必须真的存在于插件里，否则退回第一个可用模式
@@ -1205,6 +1210,16 @@ export const actions = {
 		setState('pluginErrors', plugins.errors);
 		return modes;
 	},
+	/** 从后端拉一次 skill 目录（启动 / skill 变更后），整体替换 */
+	async refreshSkills() {
+		const catalog = await agentBridge.getSkills();
+		setState('skillCatalog', catalog);
+		return catalog;
+	},
+	/** 直接写入 skill 目录（设置页「技能」Tab 用，不触发后端请求） */
+	setSkillCatalog(catalog: SkillCatalog) {
+		setState('skillCatalog', catalog);
+	},
 	/** 从后端重新取一次构建 / 运行信息（设置页「通用」面板手动刷新用） */
 	async refreshServiceHealth() {
 		const info = await agentBridge.health();
@@ -1223,6 +1238,18 @@ export const actions = {
 	async setSafety(safety: agentBridge.ToolSafety) {
 		applyChatConfig({ safety });
 		return { ok: true };
+	},
+
+	/**
+	 * 全局启用 / 禁用一个 skill（与会话无关）。skill 默认全开，这里只增删禁用列表。
+	 * 写到 settings.disabledSkills，对所有会话立即生效（runner 开跑时读全局配置）。
+	 */
+	setSkillDisabled(id: string, disabled: boolean) {
+		const next = new Set(state.skillCatalog.disabledSkills);
+		if (disabled) next.add(id);
+		else next.delete(id);
+		setState('skillCatalog', 'disabledSkills', [...next]);
+		scheduleSaveBackend();
 	},
 
 	/**

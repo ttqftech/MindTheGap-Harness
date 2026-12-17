@@ -21,6 +21,7 @@ import { MediaTab } from './MediaTab';
 import { PromptTab } from './PromptTab';
 import { PluginModeTab } from './PluginModeTab';
 import { McpTab } from './McpTab';
+import { SkillsTab } from './SkillsTab';
 import { UsersTab } from './UsersTab';
 import styles from './Settings.module.css';
 
@@ -50,6 +51,7 @@ const SERVICE_TABS: TabDef[] = [
 	{ id: '提示词', label: '提示词' },
 	{ id: '插件 / 模式', label: '插件 / 模式' },
 	{ id: 'MCP', label: 'MCP' },
+	{ id: '技能', label: '技能' },
 	{ id: '用户管理', label: '用户管理' },
 ];
 
@@ -173,6 +175,7 @@ export default function Settings() {
 						{activeTab() === '提示词' && <PromptTab />}
 						{activeTab() === '插件 / 模式' && <PluginModeTab />}
 						{activeTab() === 'MCP' && <McpTab />}
+					{activeTab() === '技能' && <SkillsTab />}
 						{/* 权限被撤回时（Tab 已经不在列表里）也别把内容留在原地 */}
 						{activeTab() === '用户管理' && hasPermission('userManagement') && <UsersTab />}
 					</div>

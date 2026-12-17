@@ -18,6 +18,7 @@ export * from './registry';
 
 // 内置工具靠模块加载时的 registerTool() 副作用注册；这里只负责让打包器扫到全部模块
 import './file';
+import './useSkill';
 import './shell';
 import './web';
 import './todoList';

@@ -19,6 +19,57 @@ export interface PluginManifest {
 	dir?: string;				// 插件根目录绝对路径
 }
 
+/**
+ * Skill 定义 —— 通用 skill 包（`<skillId>/SKILL.md` + 可选 scripts/ references/ assets/）。
+ *
+ * Skill 是世界通用的能力包格式（Agent Skills 规范），**与插件系统无关**：
+ * 插件是本项目私有的 mode/agent 格式，skill 直接吃别处写好的 SKILL.md，不需要转换。
+ *
+ * 扫描两个目录（见 `docs/设计-Skill系统.md`）：
+ *   mindTheGap 目录：`~/.mindthegap-harness/skills/<skillId>/`（应用自己的数据目录）
+ *   全局目录：`~/.agents/skills/<skillId>/`（行业规范，跨工具共享）
+ * 同名 id 时 mindTheGap 目录覆盖全局目录。
+ */
+export interface SkillDefinition {
+	id: string;							// 目录名，也是 skill 的唯一标识
+	name: string;						// SKILL.md frontmatter 的 name（缺省回落到 id）
+	description?: string;				// SKILL.md frontmatter 的 description
+	trigger?: string[];					// 关键词，留作元数据；本轮不实现自动触发（激活与否由用户在 chatConfig 里指定）
+	dir: string;						// skill 根目录绝对路径
+	source: 'mindthegap' | 'global';	// 来自哪个目录（mindTheGap 私有 / 全局行业规范）
+	body: string;						// SKILL.md 正文（frontmatter 之后），原始 Markdown
+	frontmatter: { name?: string; description?: string; trigger?: string[] };
+	scripts: { name: string; path: string }[];	// 相对 skill 目录的脚本路径
+	references: string[];				// references/ 下的相对路径
+}
+
+/**
+ * skill 摘要（`GET /api/skills` 返回的形态）—— 不含正文与磁盘路径。
+ *
+ * 正文在 `GET /api/skills/:id` 里，前端只在用户点开卡片看说明时才取；
+ * 列表 / 激活开关只需要摘要。
+ */
+export interface SkillSummary {
+	id: string;
+	name: string;
+	description?: string;
+	trigger?: string[];
+	source: 'mindthegap' | 'global';
+	scripts: string[];				// 脚本文件名（不含路径）
+	references: string[];			// references/ 下的相对路径
+}
+
+/**
+ * `GET /api/skills` 的返回：skill 目录与它的启用状态是同一份数据，前端合成一个对象存。
+ * disabledSkills 是全局禁用列表（默认全开，只记关掉的），来自 settings.disabledSkills。
+ */
+export interface SkillCatalog {
+	skills: SkillSummary[];
+	disabledSkills: string[];
+	mindthegapDir: string;
+	globalDir: string;
+}
+
 /** Agent 能力策略：agent.json 里的 ability 字段 */
 export interface AbilityPolicy {
 	/** 工具白名单：不写 allow = 全部内置工具（再减去 deny）；写了 = 只保留 allow 内且不在 deny 内的 */
@@ -1349,6 +1400,11 @@ export interface ServiceSettings {
 	media: MediaSettings;
 	folders: Folder[];
 	mcpServers: McpServerConfig[];
+	/**
+	 * 全局禁用的 skill id 列表 —— skill 默认**全部启用**，这里只记被关掉的。
+	 * 与会话无关（不像模式 / 安全性那样按会话存），改一次对所有会话生效。
+	 */
+	disabledSkills: string[];
 	/** 用户列表（见 §11）。缺字段时按「空用户名的管理员、无密码、全权限」处理 */
 	users: UserConfig[];
 	debug: DebugSettings;
@@ -1381,6 +1437,7 @@ export interface SettingsPatch {
 	basePrompt?: string;
 	media?: MediaSettings;
 	folders?: Folder[];
+	disabledSkills?: string[];
 }
 
 // #endregion
