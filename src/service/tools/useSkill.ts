@@ -9,8 +9,13 @@
  */
 import type { AgentTool } from './core';
 import { registerTool } from './registry';
-import { getEnabledSkills } from '../skills/loader';
+import { getEnabledSkills, skillLabel } from '../skills/loader';
 import { settings } from '../storage';
+
+/** 同名 skill 的匹配优先级：用户自己的 mindTheGap 排在全局前面 */
+function rank(source: 'mindthegap' | 'global'): number {
+	return source === 'mindthegap' ? 0 : 1;
+}
 
 registerTool({
 	name: 'use_skill',
@@ -22,7 +27,7 @@ registerTool({
 		properties: {
 			name: {
 				type: 'string',
-				description: 'skill 的名称或 id',
+				description: 'skill 的名字，就用提示词 skills 段里列出的那一个',
 			},
 		},
 		required: ['name'],
@@ -32,10 +37,15 @@ registerTool({
 		if (!wanted) {
 			return { success: false, content: '', error: '缺少 skill 名称' };
 		}
-		// 从「当前启用的 skill」里找（默认全开，减掉全局禁用列表）
-		const skill = getEnabledSkills(settings.disabledSkills).find(
-			(s) => s.id === wanted || s.name === wanted,
-		);
+		// 从「当前启用的 skill」里找（默认全开，减掉全局禁用列表）。三层依次尝试：
+		//   1. id 精确命中（id 唯一，最可靠）
+		//   2. 提示词里的显示名（重名被补前缀时是 `name (id)`，模型可能整串抄回来）
+		//   3. 按 name；同名时优先用户自己的 mindTheGap skill（见 rank）
+		const enabled = getEnabledSkills(settings.disabledSkills);
+		const skill =
+			enabled.find((s) => s.id === wanted) ??
+			enabled.find((s) => skillLabel(s) === wanted) ??
+			enabled.filter((s) => s.name === wanted).sort((a, b) => rank(a.source) - rank(b.source))[0];
 		if (!skill) {
 			return {
 				success: false,

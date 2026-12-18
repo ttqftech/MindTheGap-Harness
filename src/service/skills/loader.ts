@@ -8,8 +8,9 @@
    扫描两个目录（互不隶属，都是用户 home 下的绝对路径）：
      mindTheGap 目录：~/.mindthegap-harness/skills/<skillId>/SKILL.md（应用自己的数据目录）
      全局目录：      ~/.agents/skills/<skillId>/SKILL.md（行业规范，跨工具共享）
-     优先级：mindTheGap > 全局（同名 id 覆盖）。
+     重名（两处目录同名）：两份都保留 —— mindTheGap 那份沿用目录名，全局那份 id 加 `g_` 前缀。
    ⚠️ 全局目录是行业共享资源，本应用**只读**，删除只针对 mindTheGap 目录。
+   ⚠️ skill 目录可以是符号链接 / Windows junction（别的工具把 skill 链过来），按目录对待。
 
    SKILL.md 结构：
      ---
@@ -28,7 +29,7 @@
    一个逐行解析器就够，也不给 Cottontail 增加打包负担。
    ========================================================================== */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, type Dirent } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import type { SkillDefinition } from '@shared/agent';
@@ -44,8 +45,6 @@ export interface SkillLoadError {
 export interface LoadSkillsResult {
 	skills: SkillDefinition[];
 	errors: SkillLoadError[];
-	/** 被后加载的同名 skill 覆盖掉的 skill id */
-	overridden: string[];
 }
 
 // #endregion
@@ -76,12 +75,26 @@ interface ParsedFrontmatter {
 }
 
 /**
+ * 去掉字符串值最外层的成对引号（`"foo"` / `'foo'` → `foo`）。
+ *
+ * 行业规范的 SKILL.md 常把 name / description 写成带引号的 YAML 字符串，
+ * 但值本身不该带引号 —— 否则列表里会显示成 `"human-gate"`，按名字匹配也会错。
+ */
+function unquote(v: string): string {
+	if (v.length < 2) return v;
+	const head = v[0];
+	const tail = v[v.length - 1];
+	if ((head === '"' || head === '\'') && tail === head) return v.slice(1, -1).trim();
+	return v;
+}
+
+/**
  * 解析 SKILL.md 的 frontmatter（`---` … `---` 包起来的头块）+ 正文。
  *
  * 只支持 skill 需要的两种形态：
- *   key: value              字符串值
+ *   key: value              字符串值（允许带成对引号，解析后剥掉）
  *   key:                    数组，下面每行一个 `- item`
- * 其它写法（引号、嵌套对象、多行字符串）不支持，遇到就当字符串值原样留着 —— 不让整个 skill 加载失败。
+ * 其它写法（嵌套对象、多行字符串）不支持，遇到就当字符串值原样留着 —— 不让整个 skill 加载失败。
  */
 function parseSkillMd(content: string): { frontmatter: ParsedFrontmatter; body: string } {
 	const lines = content.replace(/\r\n?/g, '\n').split('\n');
@@ -102,16 +115,16 @@ function parseSkillMd(content: string): { frontmatter: ParsedFrontmatter; body: 
 			if (!trimmed || trimmed.startsWith('#')) continue;
 
 			// 列表项：当前挂在某个 key 下时才认（`- item`）
-if (trimmed.startsWith('-') && key) {
-			const item = trimmed.slice(1).trim();
-			if (item) ((frontmatter as Record<string, unknown>)[key] as string[]).push(item);
-			continue;
-		}
+			if (trimmed.startsWith('-') && key) {
+				const item = unquote(trimmed.slice(1).trim());
+				if (item) ((frontmatter as Record<string, unknown>)[key] as string[]).push(item);
+				continue;
+			}
 			// 顶层 key: value / key:
 			const colon = line.indexOf(':');
 			if (colon < 0) continue;
 			const k = line.slice(0, colon).trim();
-			const v = line.slice(colon + 1).trim();
+			const v = unquote(line.slice(colon + 1).trim());
 			if (v) {
 				// key: value
 				(frontmatter as Record<string, unknown>)[k] = v;
@@ -157,31 +170,37 @@ function readText(filePath: string): string | null {
 	}
 }
 
-function isDir(p: string): boolean {
-	try {
-		return statSync(p).isDirectory();
-	} catch {
-		return false;
-	}
-}
-
 function listDirEntries(dir: string): string[] {
 	try {
-		return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() || e.isDirectory()).map((e) => e.name);
+		return readdirSync(dir, { withFileTypes: true })
+			.filter((e) => e.isFile() || e.isDirectory() || e.isSymbolicLink())
+			.map((e) => e.name);
 	} catch {
 		return [];
 	}
 }
 
 /**
+ * 目录项是不是目录。
+ *
+ * readdir 的 Dirent 对符号链接 / Windows junction 只报「这是链接」，不报目标类型，
+ * 所以链接要再 stat 一次（statSync 会跟随链接）。别的工具把 skill 链进 skills/ 时靠它兜住。
+ */
+function isDirEntry(parentDir: string, entry: Dirent): boolean {
+	if (entry.isDirectory()) return true;
+	if (!entry.isSymbolicLink()) return false;
+	return statSync(join(parentDir, entry.name)).isDirectory();
+}
+
+/**
  * 扫描一个 skill 根目录下的全部 skill（每个子目录含 SKILL.md 的才算）。
- * 子目录名 = skill id。
+ * 子目录名 = skill id；符号链接 / junction 指向的目录同样算数。
  */
 function scanSkillDir(rootDir: string, source: 'mindthegap' | 'global', errors: SkillLoadError[]): SkillDefinition[] {
-	if (!isDir(rootDir)) return [];
+	if (!statSync(rootDir).isDirectory()) return [];
 	const out: SkillDefinition[] = [];
 	for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
-		if (!entry.isDirectory()) continue;
+		if (!isDirEntry(rootDir, entry)) continue;
 		const skillDir = join(rootDir, entry.name);
 		if (!existsSync(join(skillDir, SKILL_FILE))) continue;
 		const def = loadSkillDefinition(entry.name, skillDir, source, errors);
@@ -238,8 +257,12 @@ function loadSkillDefinition(skillId: string, skillDir: string, source: 'mindthe
 // #region 扫描
 
 /**
- * 加载全部 skill：先扫全局目录、再扫 mindTheGap 目录，同名 id 后加载者覆盖
- * （mindTheGap > 全局），并标记 overridden。
+ * 加载全部 skill：先扫全局目录、再扫 mindTheGap 目录。
+ *
+ * 重名 id（两个目录里同名）不再互相覆盖，两份都保留：
+ *   mindTheGap 那份沿用目录名（用户自己的东西，保持原名）
+ *   全局那份改成 `g_<原名>`（只读共享资源，改名不伤它，也不影响本地 skill）
+ * 被改过名的 skill 由 `skillLabel()` 在提示词里标出 id，模型据此区分同名条目。
  */
 export function loadAllSkills(options: { knownSkillIds?: Set<string> } = {}): LoadSkillsResult {
 	const errors: SkillLoadError[] = [];
@@ -250,15 +273,38 @@ export function loadAllSkills(options: { knownSkillIds?: Set<string> } = {}): Lo
 	const mindthegapDir = resolveMindthegapSkillsDir();
 	const mindthegapSkills = scanSkillDir(mindthegapDir, 'mindthegap', errors);
 
-	// 按加载顺序合并，后者覆盖前者（mindTheGap 优先级更高）
 	const skillMap = new Map<string, SkillDefinition>();
-	const overridden = new Set<string>();
-	for (const skill of [...globalSkills, ...mindthegapSkills]) {
-		if (skillMap.has(skill.id)) overridden.add(skill.id);
-		skillMap.set(skill.id, skill);
+	// 本地 id 先占位，保证补前缀的结果不会撞上本地 skill
+	const takenIds = new Set(mindthegapSkills.map((s) => s.id));
+
+	/** 给补前缀后的 id 去重（万一本地本来就有 `g_foo`，继续叠前缀直到不撞） */
+	function uniqueG_Id(candidate: string, taken: Set<string>): string {
+		let id = candidate;
+		while (taken.has(id)) id = `g_${id}`;
+		return id;
+	}
+	// 全局先入表；和本地重名的补 g_ 前缀
+	for (const skill of globalSkills) {
+		const id = takenIds.has(skill.id) ? uniqueG_Id(`g_${skill.id}`, takenIds) : skill.id;
+		skillMap.set(id, id === skill.id ? skill : { ...skill, id });
+		takenIds.add(id);
 	}
 
-	return { skills: Array.from(skillMap.values()), errors, overridden: Array.from(overridden) };
+	// 本地后入表，同名时覆盖（此时全局那份已经改名，实际不会撞）
+	for (const skill of mindthegapSkills) skillMap.set(skill.id, skill);
+
+	return { skills: Array.from(skillMap.values()), errors };
+}
+
+/**
+ * skill 在提示词 / 日志里的显示名。
+ *
+ * 大多数 skill 的 name 就等于 id（目录名），直接显示 name 就够，不必再重复一遍 id。
+ * 只有重名被补过前缀的（`g_foo`）才会 name 与 id 不一致 —— 此时把 id 一并标出，
+ * 否则提示词里会出现两条一模一样的 `- foo：…`，模型无从区分该调哪一个。
+ */
+export function skillLabel(skill: { id: string; name: string }): string {
+	return skill.name === skill.id ? skill.name : `${skill.name} (${skill.id})`;
 }
 
 // #endregion

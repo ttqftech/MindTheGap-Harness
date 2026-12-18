@@ -912,11 +912,11 @@ export async function getSkill(id: string): Promise<SkillDefinition | null> {
 }
 
 /** 重载 skill（用户目录新增 / 删改后即时生效） */
-export async function reloadSkills(): Promise<{ ok: boolean; skills: string[]; errors: unknown[]; overridden: string[] }> {
+export async function reloadSkills(): Promise<{ ok: boolean; skills: string[]; errors: unknown[] }> {
 	try {
 		return await httpFetch('/api/skills/reload', { method: 'POST' });
 	} catch (e: any) {
-		return { ok: false, skills: [], errors: [{ level: 'error', message: e?.message ?? String(e) }], overridden: [] };
+		return { ok: false, skills: [], errors: [{ level: 'error', message: e?.message ?? String(e) }] };
 	}
 }
 

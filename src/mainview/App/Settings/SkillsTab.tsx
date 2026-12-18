@@ -5,8 +5,10 @@
      - 目录：扫描两处 —— mindTheGap 目录（~/.mindthegap-harness/skills，应用自己的）
        和全局目录（~/.agents/skills，Agent Skills 行业规范、跨工具共享）。
        全局是只读共享资源，删除只针对 mindTheGap 目录。
+       两处重名时两份都保留，全局那份 id 加 `g_` 前缀（见 loader）。
      - 开关：**全局**的（与会话无关），默认全开，只记禁用列表。
      - 列表只放摘要；点「详情」就地展开，按需取 SKILL.md 正文 + 脚本 / 参考文件清单。
+       名称列在 name === id 时不再重复显示 id；来源列显示该 skill 自己的目录。
    触发器（按关键词自动激活）本轮不做。
    ========================================================================== */
 
@@ -103,11 +105,11 @@ export function SkillsTab() {
 				<table class={common.table}>
 					<thead>
 						<tr>
-							<th style={{ width: '25%' }}>名称</th>
-							<th style={{ width: '9%' }}>启用</th>
-							<th style={{ width: '14%' }}>来源</th>
-							<th style={{ width: '34%' }}>说明</th>
-							<th style={{ width: '18%', 'text-align': 'right' }}>操作</th>
+							<th style={{ width: '180px' }}>名称</th>
+							<th style={{ width: '110px' }}>启用</th>
+							<th style={{ width: '100px' }}>来源</th>
+							<th style={{ width: 'auto' }}>说明</th>
+							<th style={{ width: '120px', 'text-align': 'right' }}>操作</th>
 						</tr>
 					</thead>
 					<tbody>
@@ -121,19 +123,21 @@ export function SkillsTab() {
 										<tr classList={{ [common.tableOpen]: expanded() }}>
 											<td>
 												<div class={common.tableStrong}>{s.name}</div>
-												<div class={`${common.tableSub} ${common.tableMono}`}>{s.id}</div>
+												<Show when={s.name !== s.id}>
+													<div class={`${common.tableSub} ${common.tableMono}`}>{s.id}</div>
+												</Show>
 											</td>
 											<td>
 												<ffbox-switch prop:checked={enabled()} onchange={(e) => toggleSkill(s.id, e.detail)} />
 											</td>
 											<td>
-												<span class={`${common.badge} ${isGlobal() ? '' : styles.badgeUser}`} title={isGlobal() ? catalog().globalDir || '—' : catalog().mindthegapDir || '—'}>
+												<span class={`${common.badge} ${isGlobal() ? '' : styles.badgeUser}`} title={s.dir}>
 													{isGlobal() ? '全局' : 'mindTheGap'}
 												</span>
 											</td>
 											<td>
 												<div class={styles.tableDesc} title={s.description ?? ''}>
-													{s.description ?? '（没有写说明）'}
+													{s.description ?? '（无说明）'}
 												</div>
 											</td>
 											<td>
@@ -192,15 +196,29 @@ function SkillDetail(props: { skill: SkillSummary }): JSX.Element {
 					</Section>
 					<Show when={full().scripts.length > 0}>
 						<Section title="可用脚本" tip="随 skill 附带的脚本，Agent 通过 shell 调用">
-							<div class={common.chipList}>
-								<For each={full().scripts}>{(sc) => <span class={common.chip} title={sc.path}>{sc.name}</span>}</For>
+							<div class={styles.fileList}>
+								<For each={full().scripts}>
+									{(sc) => (
+										<span class={styles.fileChip} title={sc.path}>
+											<span class={styles.fileDot} />
+											<span class={styles.fileName}>{sc.name}</span>
+										</span>
+									)}
+								</For>
 							</div>
 						</Section>
 					</Show>
 					<Show when={full().references.length > 0}>
 						<Section title="参考文件" tip="Agent 可按需读取的参考资料">
-							<div class={common.chipList}>
-								<For each={full().references}>{(rf) => <span class={common.chip} title={rf}>{rf}</span>}</For>
+							<div class={styles.fileList}>
+								<For each={full().references}>
+									{(rf) => (
+										<span class={`${styles.fileChip} ${styles.fileChipRef}`} title={rf}>
+											<span class={styles.fileDot} />
+											<span class={styles.fileName}>{rf}</span>
+										</span>
+									)}
+								</For>
 							</div>
 						</Section>
 					</Show>

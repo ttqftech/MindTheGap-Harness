@@ -59,7 +59,7 @@
 若没有匹配的任务就当它们不存在，不要主动套用，也不要在没读正文前凭描述臆测细节。
 
 {{#each skills}}
-- {{name}}：{{description}}
+- {{label}}：{{description}}
 {{/each}}
 </skills>
 {{/if}}

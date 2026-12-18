@@ -2,11 +2,14 @@
    技能 Tab — skill 目录 + 按会话激活开关（表格样式）
 
    表格骨架（表头 / 行高 / 横线 / 操作列）全部吃 SettingsCommon.module.css 的令牌，
-   这里只放 skill 专属的四处：
+   这里只放 skill 专属的几处：
      .tableDesc   说明列单行截断 + hover title
      .badgeUser   mindTheGap 私有来源徽章（与全局的中性徽章拉开）
+     .dirPath     来源列里的 skill 自身目录（单行省略，全路径看 title）
      .detail      展开行容器（内边距）
-     .detailBody  SKILL.md 正文（等宽、保留换行、限高滚动）
+    .detailBody  SKILL.md 正文（等宽、保留换行、限高滚动）
+    .fileList    附带文件（脚本 / 参考文件）的流式排布
+    .fileChip    单个文件：等宽字体 + 类型色点 + 长名截断（全路径看 title）
    ========================================================================== */
 
 .tableDesc {
@@ -30,21 +33,60 @@
 	padding: 14px 16px;
 	display: flex;
 	flex-direction: column;
-	gap: 14px;
-}
-
-.detailBody {
-	margin: 0;
-	padding: 12px 14px;
-	max-height: 320px;
-	overflow: auto;
-	background-color: var(--bg-sub1);
-	border: 1px solid var(--border);
-	border-radius: var(--r-md);
-	font-family: var(--font-mono);
-	font-size: var(--fs-xs);
-	line-height: 1.6;
-	color: var(--text-primary);
-	white-space: pre-wrap;
-	word-break: break-word;
+	.detailBody {
+		margin: 0;
+		padding: 12px 14px;
+		max-height: 320px;
+		overflow: auto;
+		background-color: var(--bg-sub1);
+		border: 1px solid var(--border);
+		border-radius: var(--r-md);
+		font-family: var(--font-mono);
+		font-size: var(--fs-xs);
+		line-height: 1.6;
+		color: var(--text-primary);
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+	/* 附带文件清单：展开面板里空间充裕，按「文件名」而非「表格胶囊」来排 —— 等宽字体便于辨认扩展名，行高留够可读性，长名截断后靠 title 看相对路径。 */
+	.fileList {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		.fileChip {
+			display: inline-flex;
+			align-items: center;
+			gap: 7px;
+			max-width: 100%;
+			padding: 4px 10px;
+			border: 1px solid transparent;
+			border-radius: var(--r-md);
+			background-color: var(--bg-sub1);
+			font-family: var(--font-mono);
+			font-size: var(--fs-xs);
+			line-height: 1.5;
+			color: var(--text-primary);
+			transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+			&:hover {
+				border: 1px solid var(--border);
+				/* background-color: var(--bg-hover); */
+				/* border-color: var(--border-strong); */
+			}
+			/* 类型色点：脚本 = accent（会被 shell 执行），参考文件 = info（只读资料） */
+			.fileDot {
+				width: 6px;
+				height: 6px;
+				flex-shrink: 0;
+				border-radius: var(--r-full);
+				background-color: var(--accent);
+			}
+			/* 文件名本身是唯一可伸缩的部分，容器再窄也不会把色点挤没 */
+			.fileName {
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			&.fileChipRef .fileDot { background-color: var(--info); }
+		}
+	}
 }

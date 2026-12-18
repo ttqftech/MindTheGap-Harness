@@ -28,7 +28,7 @@ export interface PluginManifest {
  * 扫描两个目录（见 `docs/设计-Skill系统.md`）：
  *   mindTheGap 目录：`~/.mindthegap-harness/skills/<skillId>/`（应用自己的数据目录）
  *   全局目录：`~/.agents/skills/<skillId>/`（行业规范，跨工具共享）
- * 同名 id 时 mindTheGap 目录覆盖全局目录。
+ * 同名 id 时两份都保留：mindTheGap 那份沿用目录名，全局那份 id 加 `g_` 前缀（见 loader）。
  */
 export interface SkillDefinition {
 	id: string;							// 目录名，也是 skill 的唯一标识
@@ -44,10 +44,10 @@ export interface SkillDefinition {
 }
 
 /**
- * skill 摘要（`GET /api/skills` 返回的形态）—— 不含正文与磁盘路径。
+ * skill 摘要（`GET /api/skills` 返回的形态）—— 不含正文。
  *
  * 正文在 `GET /api/skills/:id` 里，前端只在用户点开卡片看说明时才取；
- * 列表 / 激活开关只需要摘要。
+ * 列表 / 激活开关只需要摘要。dir 是**这个 skill 自己的目录**（不是 skills/ 根目录）。
  */
 export interface SkillSummary {
 	id: string;
@@ -55,6 +55,7 @@ export interface SkillSummary {
 	description?: string;
 	trigger?: string[];
 	source: 'mindthegap' | 'global';
+	dir: string;					// skill 自己的目录绝对路径
 	scripts: string[];				// 脚本文件名（不含路径）
 	references: string[];			// references/ 下的相对路径
 }

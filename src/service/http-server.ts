@@ -367,6 +367,7 @@ export function startHttpServer(options: { channel?: string } = {}) {
 						description: s.description,
 						trigger: s.trigger,
 						source: s.source,
+						dir: s.dir,
 						scripts: s.scripts.map((x) => x.name),
 						references: s.references,
 					})),
@@ -394,7 +395,7 @@ export function startHttpServer(options: { channel?: string } = {}) {
 			if (req.method === 'POST' && path === '/api/skills/reload') {
 				const result = reloadSkills();
 				logMsg(`[HttpServer] skill 已重新加载：${result.skills.map((s) => s.id).join(', ')}`);
-				sendJson(res, 200, { ok: true, skills: result.skills.map((s) => s.id), errors: result.errors, overridden: result.overridden });
+				sendJson(res, 200, { ok: true, skills: result.skills.map((s) => s.id), errors: result.errors });
 				return;
 			}
 

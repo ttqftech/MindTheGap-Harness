@@ -21,6 +21,7 @@
 
 import { join } from 'node:path';
 import type { AgentDefinition, AgentInstance, BackgroundTask, ModeDefinition, ModeLimits, SkillDefinition, ToolSafety } from '@shared/agent';
+import { skillLabel } from './skills/loader';
 import { isReadonlySafety } from './safety';
 
 // #region 模板引擎
@@ -594,9 +595,11 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 		mcpSection,
 		hasMcp: !!mcpSection,
 
-		// Skill：只暴露 name + description + id，正文交给 use_skill 工具按需读取。
+		// Skill：只暴露 name + label + description + id，正文交给 use_skill 工具按需读取。
 		// 显式挑字段，别把 body / scripts / references / dir 整份透给模板，免得全文又漏进提示词。
-		skills: (ctx.skills ?? []).map((s) => ({ id: s.id, name: s.name, description: s.description })),
+		// label 是「name 与 id 一致时就是 name，不一致时写成 `name (id)`」——
+		// 判断交给代码，模板里不用写条件逻辑，也就不会出现 `- foo（foo）` 这种重复。
+		skills: (ctx.skills ?? []).map((s) => ({ id: s.id, name: s.name, label: skillLabel(s), description: s.description })),
 		hasSkills: (ctx.skills ?? []).length > 0,
 
 		// 后台任务（结束通知由 Runner 直接拼尾部 system 消息，模板只用得到「当前状态」）
