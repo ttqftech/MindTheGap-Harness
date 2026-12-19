@@ -14,6 +14,7 @@
 import type { AudioApi, LlmAttachmentRef, LlmAudioRef, LlmImageRef, LlmMessage, LlmTool, LlmToolCall, LlmVideoRef, MediaKind, ModelConfig, ModelTestResult, TokenUsage, LlmPurpose, LlmTriggerReason, LlmRequestRecord } from '@shared/agent';
 import { logMsg, safeParseJson } from '../../shared/utils';
 import { allocateLogId, appendRequestRecord, dumpPayload, getRequestLogOptions } from './requestLog';
+import { appendUsageFromRequest } from '../usage';
 
 // #region 类型
 
@@ -1173,6 +1174,7 @@ export async function callLlm(req: LlmRequest, meta: LlmCallMeta): Promise<LlmCa
 			endedAt,
 		};
 		appendRequestRecord(record);
+		appendUsageFromRequest(record);
 		dumpPayload(meta.conversationId, logId, { request: { config, messages: loggedMessages, tools }, record });
 	}
 }

@@ -42,6 +42,11 @@ const SETTINGS_FILE = join(DATA_DIR, 'settings.json');
 const GROUPS_FILE = join(DATA_DIR, 'groups.json');
 const CONVERSATIONS_DIR = join(DATA_DIR, 'conversations');
 
+/** 用量账本：独立于会话目录，删会话 / 清请求日志都不影响它 */
+export function usageLogPath(): string {
+	return join(DATA_DIR, 'usage.jsonl');
+}
+
 /** 落盘防抖时长（ms） */
 const SAVE_DEBOUNCE_MS = 700;
 

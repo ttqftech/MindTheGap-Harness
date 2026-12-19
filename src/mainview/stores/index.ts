@@ -27,15 +27,6 @@ export type { ModelProvider, ModelProviderModel, ModeSummary, AgentStreamEvent }
 
 // #region 前端扩展类型
 
-export interface UsageStats {
-	timeRange: '4h' | '1d' | 'today' | '7d' | '30d';
-	showApiRequests: boolean;
-	showToolCalls: boolean;
-	showTokensInput: boolean;
-	showTokensInputCached: boolean;
-	showTokensOutput: boolean;
-}
-
 /**
  * UI 侧会话 = 元信息 + ctx（内存快照）。
  *
@@ -121,7 +112,6 @@ export type AppState = {
 	serviceHealth: ServiceHealth | null;	// Agent Service 自报的构建 / 运行信息（GET /api/health）；服务不可达时为 null
 	auth: AuthState;	// 登录态与 Service 连接（逻辑在 `logic/authController.ts`，这里只存界面要用的镜像）
 	pluginErrors: { level: 'error' | 'warn'; pluginId?: string; modeId?: string; agentId?: string; message: string }[];	// 插件加载错误（设置页展示用）
-	usage: UsageStats;	// 设置页用量统计（TODO 收归到设置页本身，不直接存储在 AppState 中）
 	mcpServers: McpServerConfig[];	// MCP 服务器配置（持久化在后端 settings.json）
 	mcpStatus: McpServerStatus[];	// MCP 运行态（后端内存维护，不持久化）
 	media: MediaSettings;	// 图片 / 视频输入的默认清晰度（后端 settings.media 的镜像）
@@ -187,14 +177,6 @@ export const defaultState: AppState = {
 		endpoint: { ...agentBridge.LOCAL_ENDPOINT },
 	},
 	pluginErrors: [],
-	usage: {
-		timeRange: '7d',
-		showApiRequests: true,
-		showToolCalls: true,
-		showTokensInput: true,
-		showTokensInputCached: true,
-		showTokensOutput: true,
-	},
 	mcpServers: [],
 	mcpStatus: [],
 	media: { ...DEFAULT_MEDIA_SETTINGS },
@@ -358,7 +340,6 @@ function saveLocalSettings() {
 		unreadConversationIds: state.ui.unreadConversationIds,
 	});
 	localSettings.set('themeMode', state.themeMode);
-	localSettings.set('usage', state.usage);	// TODO 收归
 }
 
 function loadLocalSettings() {
@@ -376,10 +357,6 @@ function loadLocalSettings() {
 	});
 	// 退场主题的真相在 ExitOverlay 自己那份 signal 里（那边不能反向依赖 store），这里回灌
 	setExitThemeId(state.ui.exitTheme);
-
-	// TODO 收归
-	const usage = localSettings.get<Partial<UsageStats>>('usage', {});
-	setState('usage', { ...defaultState.usage, ...usage });
 }
 
 // #endregion
@@ -1331,12 +1308,6 @@ export const actions = {
 	async disconnectMcpServer(id: string) {
 		await agentBridge.disconnectMcpServer(id);
 		await actions.refreshMcpStatus();
-	},
-
-	setUsage<K extends keyof UsageStats>(key: K, value: UsageStats[K]) {
-		setState('usage', key, value as any);
-		saveLocalSettings();
-		flashLocalSaved();
 	},
 };
 

@@ -10,7 +10,7 @@
 
 import { createReadStream, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, GroupConfigPatch, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, RequestLogLevel, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, UserConfig } from '@shared/agent';
+import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, GroupConfigPatch, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, RequestLogLevel, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, UsageTimeRange, UserConfig } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DRAFT_MEDIA_CONVERSATION_ID, IMAGE_QUALITY_VALUES, VIDEO_QUALITY_VALUES } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import * as agentRunner from './runner';
@@ -23,6 +23,7 @@ import { setMockResolver, testModelConnectivity } from './llm/model';
 import { summarizeConversationTitle } from './title';
 import { ensureMockServer, MOCK_SCENARIOS, setMockScenario } from './llm/mock';
 import { clearRequests, readRequest, readRequests, setRequestLogOptions } from './llm/requestLog';
+import { loadUsage, queryUsage, rebuildUsage, flushUsage } from './usage';
 import { deleteUserPlugin, getLoadErrors, listModes, listPlugins, loadAllPlugins, resolveUserPluginsDir, saveModeJson } from './plugins/loader';
 import { deleteUserSkill, getSkill, getSkillLoadErrors, isSkillLoaded, listSkills, reloadSkills, resolveGlobalSkillsDir, resolveMindthegapSkillsDir } from './skills/loader';
 import { mcpManager } from './mcp/manager';
@@ -409,6 +410,41 @@ export function startHttpServer(options: { channel?: string } = {}) {
 					return;
 				}
 				sendJson(res, 200, { ok: true, ...reloadSkills(), trashedTo: result.trashedTo });
+				return;
+			}
+
+			// #endregion
+
+			// #region 用量统计（独立账本 usage.jsonl）
+
+			/**
+			 * 用量查询：明细 + 汇总 + 趋势 + 筛选项可选值。
+			 * 全部由后端算，前端只管渲染 —— 数据真相在 usage.jsonl，不在任何客户端。
+			 */
+			if (req.method === 'GET' && path === '/api/usage') {
+				const rangeRaw = url.searchParams.get('range') ?? '7d';
+				const range: UsageTimeRange = (['4h', '1d', 'today', '7d', '30d', 'all'] as string[]).includes(rangeRaw) ? rangeRaw as UsageTimeRange : '7d';
+				const order = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc';
+				const providerId = url.searchParams.get('providerId') || undefined;
+				const model = url.searchParams.get('model') || undefined;
+				const modeId = url.searchParams.get('modeId') || undefined;
+				sendJson(res, 200, queryUsage({ range, order, providerId, model, modeId }));
+				return;
+			}
+
+			/**
+			 * 重建：扫描各会话的请求日志补历史。已存在的 id 跳过，重复重建不会重复计入。
+			 * 传入 ids = 明确要扫的会话；不传 = 扫全部会话。
+			 */
+			if (req.method === 'POST' && path === '/api/usage/rebuild') {
+				const body = await readBody(req);
+				const { ids } = JSON.parse(body || '{}') as { ids?: string[] };
+				const targets = Array.isArray(ids) && ids.length > 0
+					? ids
+					: conversationMetas().map((m) => m.id);
+				const result = rebuildUsage(targets);
+				logMsg(`[HttpServer] 用量重建：扫 ${result.conversations} 个会话，新增 ${result.added} 条，全库 ${result.total} 条`);
+				sendJson(res, 200, { ok: true, ...result });
 				return;
 			}
 
@@ -1136,6 +1172,7 @@ export function gracefulShutdown(reason: string) {
 	runManager.cancelAllRunners();
 	stopHttpServer();
 	flushAll();
+	flushUsage();
 	try {
 		mcpManager.stopAll();
 	} catch (e) {

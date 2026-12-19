@@ -1442,3 +1442,87 @@ export interface SettingsPatch {
 }
 
 // #endregion
+
+// #region 12. 用量统计（独立账本，不依赖会话目录）
+
+/**
+ * 一条用量记录 —— 从 LlmRequestRecord 派生，但单独存放在 usage.jsonl。
+ *
+ * 背景：请求日志按会话分目录、会被轮转/清空，用户删会话就没了；用量要长期留存，
+ * 所以另起一份 append-only 账本。每条带上当时各种 id，能靠 `conversationId + logId`
+ * 回放到原请求日志；但日志/会话删掉后这条仍然有效，只是没法回放（回放入口会提示找不到）。
+ *
+ * ⚠️ `id` = `${conversationId}/${logId}`，是实时埋点与重建共用的去重键：
+ *    同一条 LLM 请求无论被记两次还是重建扫到，都只留一条。
+ */
+export interface UsageRecord {
+	id: string;					// `${conversationId}/${logId}`，去重键 + 回放定位
+	conversationId: string;
+	logId: string;
+	seq: number;
+	agentInstanceId?: string;
+	agentId?: string;
+	agentName?: string;
+	modeId?: string;				// 插件的工作模式 id（按模式筛选靠它）
+	providerId: string;				// 模型供应商（筛选维度）
+	model: string;					// 模型名（筛选维度）
+	purpose: LlmPurpose;
+	trigger?: LlmTriggerReason;		// 保留原值：「用户交互轮次」按 trigger=user_message 判定
+	isUserRound: boolean;			// = trigger === 'user_message'，一轮用户发言的起点
+	startedAt: number;
+	endedAt: number;
+	status: 'success' | 'error' | 'aborted';
+	input: number;					// 输入 token（无缓存）
+	inputCached: number;			// 缓存命中输入 token
+	output: number;					// 输出 token
+	toolCalls: number;				// 这次请求产出的工具调用数（producedToolCallIds.length）
+}
+
+/** 用量查询的时间范围（all = 全部历史） */
+export type UsageTimeRange = '4h' | '1d' | 'today' | '7d' | '30d' | 'all';
+
+/** GET /api/usage 的筛选条件 */
+export interface UsageQuery {
+	range: UsageTimeRange;
+	order: 'asc' | 'desc';			// 按 LLM 请求时间正序 / 倒序
+	providerId?: string;
+	model?: string;
+	modeId?: string;
+}
+
+/** 一段筛选结果的汇总（轮次按 trigger=user_message 的请求数计） */
+export interface UsageSummary {
+	requests: number;				// LLM 请求次数 = 记录条数
+	rounds: number;					// 用户交互轮次
+	toolCalls: number;				// 工具调用次数
+	input: number;
+	inputCached: number;
+	output: number;
+}
+
+/** 趋势曲线上的一个时间桶 */
+export interface UsageTrendPoint {
+	bucket: number;					// 桶起点（毫秒时间戳）
+	label: string;					// 显示标签（HH:mm 或 MM-DD）
+	requests: number;
+	rounds: number;
+	toolCalls: number;
+	input: number;
+	inputCached: number;
+	output: number;
+}
+
+/** GET /api/usage 的响应 */
+export interface UsageData {
+	records: UsageRecord[];			// 过滤后的明细，按 order 排序
+	summary: UsageSummary;
+	trend: UsageTrendPoint[];
+	facets: {						// 各筛选项的可选值（从全库提取，不随筛选变化）
+		providers: string[];
+		models: string[];
+		modes: string[];
+	};
+	totalRecords: number;			// 全库条数（不受筛选影响）
+}
+
+// #endregion

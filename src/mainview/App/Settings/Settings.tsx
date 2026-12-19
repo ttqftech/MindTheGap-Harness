@@ -1,7 +1,7 @@
 /* ==========================================================================
    设置面板 — Tab 按「真相在哪」分成两组：
-     本机（localStorage）  ：外观 / 用量
-     服务（Agent Service） ：服务 / 模型 / 媒体 / 提示词 / 插件 / 模式 / MCP / 用户管理
+     本机（localStorage）  ：外观
+     服务（Agent Service） ：服务 / 模型 / 媒体 / 提示词 / 插件 / 模式 / MCP / 用户管理 / 用量
    Tab 栏紧跟在「设置」标题右边；悬浮某一组时浮出一圈淡边框框住整组，
    并用 tooltip 说明这组设置落在哪 —— 两串说明文字不再常驻占版面。
    每个 Tab 的内容各在一个 tsx 里；本文件只管面板壳、拖拽与 Tab 栏。
@@ -40,7 +40,6 @@ type TabDef = { id: SettingsTabId; label: string };
 /** 本机组：每一项都只写 localStorage，换设备 / 换服务不会带过去 */
 const LOCAL_TABS: TabDef[] = [
 	{ id: '外观', label: '外观' },
-	{ id: '用量', label: '用量' },
 ];
 
 /** 服务组：真相在 Agent Service（settings.json / 插件目录），所有连到它的客户端共享 */
@@ -53,6 +52,7 @@ const SERVICE_TABS: TabDef[] = [
 	{ id: 'MCP', label: 'MCP' },
 	{ id: '技能', label: '技能' },
 	{ id: '用户管理', label: '用户管理' },
+	{ id: '用量', label: '用量' },
 ];
 
 const ALL_TAB_IDS: string[] = [...LOCAL_TABS, ...SERVICE_TABS].map((tab) => tab.id);

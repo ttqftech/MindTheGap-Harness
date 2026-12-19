@@ -1,0 +1,247 @@
+/* ==========================================================================
+   用量 Tab — 筛选 / 汇总卡 / 趋势折线 / 明细表
+   颜色一律吃 theme.css 语义令牌，深浅主题自动适配（对齐 PluginModeTab 的设计语言）。
+   ========================================================================== */
+
+.usageRoot {
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+	padding-bottom: 12px;
+}
+
+/* ---------- 顶部说明 + 操作区 ---------- */
+.toolbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+/* ---------- 筛选条件 ---------- */
+.filters {
+	display: flex;
+	align-items: flex-end;
+	gap: 14px;
+	flex-wrap: wrap;
+}
+.filterItem {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 132px;
+}
+.filterLabel {
+	font-size: var(--fs-xxxs);
+	letter-spacing: 0.04em;
+	color: var(--text-tertiary);
+}
+.facetDropdown {
+	width: 100%;
+	min-width: 132px;
+}
+
+/* ---------- 汇总卡片 ---------- */
+.cards {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 10px;
+}
+.card {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	padding: 13px 15px 14px;
+	background-color: var(--bg-sub1);
+	border: 1px solid var(--border);
+	border-radius: var(--r-lg);
+	overflow: hidden;
+	transition: transform var(--dur-fast), box-shadow var(--dur-fast), border-color var(--dur-fast);
+	&::before {
+		content: '';
+		position: absolute;
+		inset: 0 0 auto 0;
+		height: 3px;
+		background: linear-gradient(90deg, var(--card-accent), transparent);
+	}
+	&:hover {
+		transform: translateY(-2px);
+		border-color: var(--border-strong);
+		box-shadow: var(--shadow-sm);
+	}
+	&[data-accent='accent'] { --card-accent: var(--accent); }
+	&[data-accent='warning'] { --card-accent: var(--warning, #e5a50a); }
+	&[data-accent='success'] { --card-accent: var(--success); }
+	&[data-accent='info'] { --card-accent: var(--info); }
+	&[data-accent='purple'] { --card-accent: var(--purple, #9b7ede); }
+	&[data-accent='pink'] { --card-accent: var(--pink, #e06c9f); }
+}
+.cardValue {
+	font-size: 23px;
+	font-weight: 700;
+	line-height: 1.15;
+	color: var(--text-primary);
+	font-variant-numeric: tabular-nums;
+	letter-spacing: -0.02em;
+}
+.cardLabel {
+	font-size: var(--fs-xxxs);
+	letter-spacing: 0.03em;
+	color: var(--text-tertiary);
+}
+
+/* ---------- 趋势图 ---------- */
+.chartWrap {
+	position: relative;
+	padding: 14px 12px 10px;
+	background-color: var(--bg-app);
+	border: 1px solid var(--border);
+	border-radius: var(--r-lg);
+	box-shadow: inset 2px 0 0 var(--info);
+}
+.chartCanvas {
+	position: relative;
+	width: 100%;
+}
+.chartCanvas svg { display: block; overflow: visible; }
+.tooltip {
+	position: absolute;
+	z-index: 5;
+	transform: translateX(-50%);
+	min-width: 168px;
+	padding: 9px 11px;
+	background-color: var(--bg-sub1);
+	border: 1px solid var(--border-strong);
+	border-radius: var(--r-md);
+	box-shadow: var(--shadow);
+	pointer-events: none;
+}
+.tipTitle {
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	color: var(--text-primary);
+	margin-bottom: 6px;
+	padding-bottom: 5px;
+	border-bottom: 1px solid var(--border);
+}
+.tipGrid {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 3px 12px;
+	font-size: var(--fs-xxxs);
+	span { color: var(--text-tertiary); }
+	b { color: var(--text-secondary); font-variant-numeric: tabular-nums; font-weight: 600; }
+}
+.chartLegend {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	margin-top: 6px;
+	padding-left: 4px;
+}
+.legendItem {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: var(--fs-xxxs);
+	color: var(--text-secondary);
+}
+.legendSwatch {
+	width: 10px;
+	height: 10px;
+	border-radius: 3px;
+}
+.legendHint {
+	margin-left: auto;
+	font-size: var(--fs-xxxs);
+	color: var(--text-tertiary);
+}
+.emptyChart {
+	padding: 44px 0;
+	text-align: center;
+	font-size: var(--fs-sm);
+	color: var(--text-tertiary);
+}
+
+/* ---------- 明细表 ---------- */
+.tableWrap {
+	overflow: auto;
+	max-height: 520px;
+	border: 1px solid var(--border);
+	border-radius: var(--r-lg);
+}
+.table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--fs-xxxs);
+}
+.table th,
+.table td {
+	padding: 9px 12px;
+	text-align: left;
+	white-space: nowrap;
+}
+.table th {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	background-color: var(--bg-sub1-header);
+	color: var(--text-tertiary);
+	font-weight: 600;
+	letter-spacing: 0.03em;
+	border-bottom: 1px solid var(--border);
+}
+.table td { color: var(--text-secondary); }
+.table tbody tr {
+	transition: background-color var(--dur-fast);
+	&:hover td { background-color: var(--bg-hover); }
+}
+.table tbody tr + tr td { border-top: 1px solid var(--border); }
+.numCell { font-variant-numeric: tabular-nums; text-align: right; }
+.timeCell { font-family: var(--font-mono); color: var(--text-tertiary); }
+.modelCell { color: var(--text-primary); font-weight: 600; margin-right: 6px; }
+.providerCell { color: var(--text-tertiary); font-size: var(--fs-xxxs); }
+.modeChip {
+	display: inline-block;
+	padding: 2px 7px;
+	border-radius: var(--r-md);
+	background-color: var(--bg-chip);
+	border: 1px solid var(--border);
+	font-family: var(--font-mono);
+	color: var(--text-secondary);
+}
+.purposeCell { font-family: var(--font-mono); color: var(--text-tertiary); }
+.roundYes { color: var(--accent); font-size: 10px; }
+.roundNo { color: var(--text-disabled); }
+.statusBadge {
+	display: inline-block;
+	padding: 2px 9px;
+	border-radius: var(--r-full);
+	font-size: var(--fs-xxxs);
+	&[data-status='success'] { background-color: var(--bg-sub1); color: var(--success); }
+	&[data-status='error'] { background-color: var(--danger-soft); color: var(--danger); }
+	&[data-status='aborted'] { background-color: var(--bg-sub1); color: var(--text-tertiary); }
+}
+/* ---------- 空态 ---------- */
+.emptyState {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding: 44px 20px;
+	color: var(--text-tertiary);
+	font-size: var(--fs-sm);
+}
+.emptyIcon {
+	display: grid;
+	place-items: center;
+	width: 42px;
+	height: 42px;
+	margin-bottom: 4px;
+	border-radius: 50%;
+	background-color: var(--bg-sub1);
+	border: 1px solid var(--border);
+	font-size: 20px;
+	color: var(--text-tertiary);
+}
+.emptyHint { font-size: var(--fs-xxxs); color: var(--text-disabled); }

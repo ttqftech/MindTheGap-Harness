@@ -6,7 +6,7 @@
  * 所有 Agent 相关操作（会话、设置、运行、流式）全部走此 bridge。
  */
 
-import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, DiscussionGroup, GroupConfigPatch, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UserConfig, SkillDefinition, SkillCatalog } from '@shared/agent';
+import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, DiscussionGroup, GroupConfigPatch, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UsageData, UsageQuery, UserConfig, SkillDefinition, SkillCatalog } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { sha256Hex } from '@shared/sha256';
 
@@ -1076,6 +1076,38 @@ export async function clearRequests(conversationId: string): Promise<boolean> {
 export async function getRequestDetail(conversationId: string, logId: string): Promise<{ ok: boolean; record?: LlmRequestRecord; error?: string }> {
 	try {
 		return await httpFetch(`/api/conversations/${encodeURIComponent(conversationId)}/requests/${encodeURIComponent(logId)}`);
+	} catch (e) {
+		return { ok: false, error: businessError(e) };
+	}
+}
+
+// #endregion
+
+// #region 用量统计（独立账本）
+
+/** 查询用量：明细 + 汇总 + 趋势 + 筛选项，全部由后端算 */
+export async function getUsage(query: UsageQuery): Promise<UsageData | null> {
+	try {
+		const qs = new URLSearchParams();
+		qs.set('range', query.range);
+		qs.set('order', query.order);
+		if (query.providerId) qs.set('providerId', query.providerId);
+		if (query.model) qs.set('model', query.model);
+		if (query.modeId) qs.set('modeId', query.modeId);
+		return await httpFetch<UsageData>(`/api/usage?${qs.toString()}`);
+	} catch {
+		return null;
+	}
+}
+
+/** 重建用量：从各会话请求日志补历史（幂等，重复调用不会重复计入） */
+export async function rebuildUsage(ids?: string[]): Promise<{ ok: boolean; added?: number; total?: number; conversations?: number; error?: string }> {
+	try {
+		return await httpFetch('/api/usage/rebuild', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ ids }),
+		});
 	} catch (e) {
 		return { ok: false, error: businessError(e) };
 	}
