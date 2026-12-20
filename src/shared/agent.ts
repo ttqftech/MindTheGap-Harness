@@ -1520,6 +1520,7 @@ export interface UsageData {
 	facets: {						// 各筛选项的可选值（从全库提取，不随筛选变化）
 		providers: string[];
 		models: string[];
+		modelsByProvider: Record<string, string[]>;	// 供应商 id → 该供应商下出现过的模型 id（合并选择用）
 		modes: string[];
 	};
 	totalRecords: number;			// 全库条数（不受筛选影响）

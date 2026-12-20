@@ -16,12 +16,17 @@
 
 /* ---------- 页头 ---------- */
 .pageHead {
+	position: sticky;
+	top: 0;
+	z-index: 6;
+	/* 顶部留白算在页头自己身上，而不是父级滚动容器的 padding：页头的背景要盖住这段留白，内容滚上来时才不会从它上方露出来。 */
+	padding: 16px 0;
+	background-color: var(--bg-app);
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 16px;
 	min-height: 34px;
-	margin-bottom: 16px;
 	.pageTitle {
 		display: flex;
 		align-items: center;
@@ -430,13 +435,4 @@
 	font-weight: 600;
 	color: var(--text-primary);
 	margin-bottom: 8px;
-}
-.btnSecondary {
-	padding: 6px 12px;
-	border-radius: var(--r-md);
-	background-color: hwb(var(--bg90) / 1);
-	color: var(--fontColor);
-	font-size: var(--fs-xs);
-	transition: background-color var(--dur-fast);
-	&:hover { background-color: hwb(var(--bg88) / 1); }
 }

@@ -156,7 +156,8 @@
 			display: flex;
 			flex-direction: column;
 			gap: 0;
-			padding: 20px var(--section-pad-lr) 28px;
+			/* 顶部不留内边距：页头是 sticky 的，滚动容器一旦有顶部内边距，页头只能贴在「内容区」顶边，下面内容滚上来就会从它上方那条缝里露出来。这段留白改由 .pageHead 自己带（见 SettingsCommon.module.css）。 */
+			padding: 0 var(--section-pad-lr) 28px;
 		}
 		.deco {
 			position: absolute;

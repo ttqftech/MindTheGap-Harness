@@ -15,7 +15,7 @@ import type { AudioApi, ModelProviderModel, VideoCodec } from '@shared/agent';
 import { AUDIO_API_OPTIONS, DEFAULT_THINKING_PARAM, VIDEO_CODEC_OPTIONS } from '@shared/agent';
 import { confirmMsgbox, alertMsgbox, showMsgbox } from '@mainview/bridges/ffboxBridge';
 import { testProviderModel } from '@mainview/bridges/agentBridge';
-import { XIcon, radioValue, PageHeader, TableAction, ExpandRow } from './SettingsCommon';
+import { XIcon, radioValue, PageHeader, ExpandRow } from './SettingsCommon';
 import common from './SettingsCommon.module.css';
 import styles from './ModelsTab.module.css';
 

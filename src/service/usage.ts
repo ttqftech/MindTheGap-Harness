@@ -271,11 +271,17 @@ export function queryUsage(query: UsageQuery): UsageData {
 	const providerSet = new Set<string>();
 	const modelSet = new Set<string>();
 	const modeSet = new Set<string>();
+	const modelsByProvider: Record<string, string[]> = {};
 	for (const r of all) {
 		if (r.providerId) providerSet.add(r.providerId);
 		if (r.model) modelSet.add(r.model);
 		if (r.modeId) modeSet.add(r.modeId);
+		if (r.providerId && r.model) {
+			const list = (modelsByProvider[r.providerId] ??= []);
+			if (!list.includes(r.model)) list.push(r.model);
+		}
 	}
+	for (const list of Object.values(modelsByProvider)) list.sort();
 
 	// 筛选
 	const filtered = all.filter((r) => {
@@ -326,6 +332,7 @@ export function queryUsage(query: UsageQuery): UsageData {
 		facets: {
 			providers: Array.from(providerSet).sort(),
 			models: Array.from(modelSet).sort(),
+			modelsByProvider,
 			modes: Array.from(modeSet).sort(),
 		},
 		totalRecords: all.length,

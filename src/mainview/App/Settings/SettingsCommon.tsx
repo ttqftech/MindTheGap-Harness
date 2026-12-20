@@ -82,10 +82,11 @@ export function Section(props: {
 	title: string;
 	tip?: string;
 	action?: JSX.Element;
+	class?: string;
 	children: JSX.Element;
 }) {
 	return (
-		<section class={common.section}>
+		<section class={`${common.section} ${props.class ?? ''}`}>
 			<div class={common.sectionHead}>
 				<span class={common.sectionTitle}>{props.title}</span>
 				<Show when={props.tip}><InfoIcon tip={props.tip!} /></Show>

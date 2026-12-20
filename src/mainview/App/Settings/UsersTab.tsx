@@ -90,7 +90,7 @@ export function UsersTab() {
 				title="用户"
 				actions={
 					<Show when={canEdit()}>
-						<ffbox-button type="primary" size="small" onclick={addUser}>+ 添加用户</ffbox-button>
+						<ffbox-button type="primary" onclick={addUser}>+ 添加用户</ffbox-button>
 					</Show>
 				}
 				tip="空用户名 = 管理员（无密码时可空账号登录），不可改名也不可删除。密码只保存 SHA-256 摘要，界面不显示明文；改了自己的权限要重新登录才生效。"

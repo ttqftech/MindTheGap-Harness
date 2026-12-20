@@ -141,9 +141,9 @@ export function McpTab() {
 				title="MCP 服务器"
 				actions={
 					<>
-						<ffbox-button size="small" onclick={() => void actions.refreshMcpStatus()}>刷新状态</ffbox-button>
-						<ffbox-button size="small" onclick={() => void handleReset()}>重置为默认</ffbox-button>
-						<ffbox-button type="primary" size="small" onclick={startAdd}>+ 添加服务器</ffbox-button>
+						<ffbox-button type="danger" onclick={() => void handleReset()}>重置为默认</ffbox-button>
+						<ffbox-button onclick={() => void actions.refreshMcpStatus()}>刷新状态</ffbox-button>
+						<ffbox-button type="primary" onclick={startAdd}>+ 添加服务器</ffbox-button>
 					</>
 				}
 				tip="接入后，服务器提供的工具会以 mcp__服务器名__工具名 的形式出现在 Agent 的工具列表里；模型能不能看到它们由模式 mode.json 的 mcp 策略（none / all / 工具名数组）决定。"

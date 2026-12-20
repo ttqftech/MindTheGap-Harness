@@ -88,13 +88,13 @@ export function SkillsTab() {
 				badge={`${catalog().skills.length} 个 skill`}
 				actions={
 					<>
-						<ffbox-button size="small" onclick={openMindthegapDir} prop:disabled={refreshing()} title="打开 mindTheGap skill 目录">
+						<ffbox-button onclick={openMindthegapDir} prop:disabled={refreshing()} title="打开 mindTheGap skill 目录">
 							打开 mindTheGap 目录
 						</ffbox-button>
-						<ffbox-button size="small" onclick={openGlobalDir} prop:disabled={refreshing()} title="打开全局 skill 目录（行业规范）">
+						<ffbox-button onclick={openGlobalDir} prop:disabled={refreshing()} title="打开全局 skill 目录（行业规范）">
 							打开全局目录
 						</ffbox-button>
-						<ffbox-button type="primary" size="small" onclick={() => void reload()} prop:disabled={refreshing()}>
+						<ffbox-button type="primary" onclick={() => void reload()} prop:disabled={refreshing()}>
 							{refreshing() ? '重新加载中…' : '重新加载全部'}
 						</ffbox-button>
 					</>

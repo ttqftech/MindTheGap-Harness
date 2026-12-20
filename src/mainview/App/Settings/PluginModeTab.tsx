@@ -14,7 +14,7 @@ import { confirmMsgbox, alertMsgbox } from '@mainview/bridges/ffboxBridge';
 import { deletePlugin, getPlugins } from '@mainview/bridges/agentBridge';
 import { shell } from '@mainview/bridges/localBridge';
 import { flashServiceWriting, flashServiceSaved, flashServiceFailed } from '@mainview/logic/settingsSaveFeedback';
-import { PageHeader, InfoIcon, TableAction, StatusText, ExpandRow } from './SettingsCommon';
+import { PageHeader, InfoIcon, StatusText, ExpandRow } from './SettingsCommon';
 import common from './SettingsCommon.module.css';
 import styles from './PluginModeTab.module.css';
 
@@ -115,8 +115,8 @@ export function PluginModeTab() {
 				badge={`${plugins().length} 个插件 · ${plugins().reduce((n, p) => n + p.modes.length, 0)} 个模式`}
 				actions={
 					<>
-						<ffbox-button size="small" onclick={openPluginsDir}>打开插件目录</ffbox-button>
-						<ffbox-button type="primary" size="small" onclick={() => void reload()}>重新加载全部</ffbox-button>
+						<ffbox-button onclick={openPluginsDir}>打开插件目录</ffbox-button>
+						<ffbox-button type="primary" onclick={() => void reload()}>重新加载全部</ffbox-button>
 					</>
 				}
 				// tip="插件来自应用内置 plugins/ 与用户目录 ~/.mindthegap-harness/plugins/。点「查看模式」展开一个插件，里面的模式只读；同名模式以用户插件为准，内置的那条会标记「被用户插件覆盖」。模式配置就是插件目录里的 mode.json，改动后重新加载生效。"
