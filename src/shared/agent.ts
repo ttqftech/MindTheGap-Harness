@@ -1397,6 +1397,12 @@ export interface ServiceSettings {
 	 * **没有默认值**：没填就是空串，空串是合法状态（等于不提供基座），代码不会拿任何硬编码文案去补。
 	 */
 	basePrompt: string;
+	/**
+	 * 是否允许提示词模板读取工作目录（runningDir）下的 AGENTS.md。
+	 * 默认 true（允许）；关掉后模板里的 `{{ agentsMd }}` 取不到内容（渲染为空）。
+	 * 只控制「能否取到」，模板要不要内嵌仍由 prompt.md 里写不写占位符决定。
+	 */
+	injectAgentsMd: boolean;
 	/** 图片 / 视频输入的默认压缩档位（设置页「媒体」Tab） */
 	media: MediaSettings;
 	folders: Folder[];
@@ -1420,6 +1426,7 @@ export interface SettingsSnapshot {
 	providers: ModelProvider[];
 	chatDefaults: ChatConfig;
 	basePrompt: string;
+	injectAgentsMd: boolean;
 	media: MediaSettings;
 	folders: Folder[];
 	mcpServers: McpServerConfig[];
@@ -1436,6 +1443,7 @@ export interface SettingsPatch {
 	providers?: ModelProvider[];
 	chatDefaults?: ChatConfig;
 	basePrompt?: string;
+	injectAgentsMd?: boolean;
 	media?: MediaSettings;
 	folders?: Folder[];
 	disabledSkills?: string[];

@@ -246,6 +246,8 @@ const defaultSettings: ServiceSettings = {
 	// 基座提示词没有默认值：唯一来源是 settings.basePrompt，没填就是空串（空串是合法状态）。
 	// 这里列出来只是为了让缺字段的老 settings.json 补上一个空键，免得读侧到处判 undefined。
 	basePrompt: '',
+	// 是否允许模板 {{ agentsMd }} 读工作目录下的 AGENTS.md；默认允许，老配置缺键由 loadSettings 补上
+	injectAgentsMd: true,
 	// 图片 / 视频输入默认档位：缺字段的老 settings.json 由 loadSettings 整键补上
 	media: { ...DEFAULT_MEDIA_SETTINGS },
 	folders: [{ id: 'local', isLocal: true }],

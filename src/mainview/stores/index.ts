@@ -109,6 +109,7 @@ export type AppState = {
 	modes: ModeSummary[];	// 插件提供的全部模式（聚合自 GET /api/modes）
 	skillCatalog: SkillCatalog;	// skill 目录 + 两个扫描路径 + 全局禁用列表（一份数据，来自 GET /api/skills）
 	basePrompt: string;	// 基座提示词（由各 Agent 的 prompt.md 用 {{ basePrompt }} 决定是否内嵌），后端 settings.basePrompt 的镜像。没有默认值，没填就是空串
+	injectAgentsMd: boolean;	// 是否允许模板 {{ agentsMd }} 读工作目录 AGENTS.md（后端 settings.injectAgentsMd 的镜像，默认开）
 	serviceHealth: ServiceHealth | null;	// Agent Service 自报的构建 / 运行信息（GET /api/health）；服务不可达时为 null
 	auth: AuthState;	// 登录态与 Service 连接（逻辑在 `logic/authController.ts`，这里只存界面要用的镜像）
 	pluginErrors: { level: 'error' | 'warn'; pluginId?: string; modeId?: string; agentId?: string; message: string }[];	// 插件加载错误（设置页展示用）
@@ -164,6 +165,7 @@ export const defaultState: AppState = {
 	modes: [],
 	skillCatalog: { skills: [], disabledSkills: [], mindthegapDir: '', globalDir: '' },
 	basePrompt: '',
+	injectAgentsMd: true,
 	serviceHealth: null,
 	auth: {
 		// 启动时默认「未连接」：authController 会自动尝试一次（保存的凭据 / 管理员无密码），
@@ -382,6 +384,7 @@ function collectSettingsPatch(): SettingsPatch {
 		providers: state.providers,
 		chatDefaults: state.chatDefaults,
 		basePrompt: state.basePrompt,
+		injectAgentsMd: state.injectAgentsMd,
 		media: state.media,
 		folders: state.folders,
 		disabledSkills: state.skillCatalog.disabledSkills,
@@ -484,6 +487,7 @@ export async function loadBackendState(): Promise<void> {
 		setState('chatDefaults', chatDefaults);
 		setState('chatConfig', cloneChatConfig(chatDefaults));
 		setState('basePrompt', settingsSnapshot.basePrompt);
+		setState('injectAgentsMd', settingsSnapshot.injectAgentsMd !== false);
 		setState('media', settingsSnapshot.media);
 		setState('folders', settingsSnapshot.folders);
 		setState('mcpServers', settingsSnapshot.mcpServers);
@@ -1226,6 +1230,15 @@ export const actions = {
 		if (disabled) next.add(id);
 		else next.delete(id);
 		setState('skillCatalog', 'disabledSkills', [...next]);
+		scheduleSaveBackend();
+	},
+
+	/**
+	 * 全局允许 / 禁止提示词模板读取工作目录 AGENTS.md（与会话无关）。
+	 * 写到 settings.injectAgentsMd，下一次 run 开跑时生效（在飞的 run 不受影响）。
+	 */
+	setInjectAgentsMd(enabled: boolean) {
+		setState('injectAgentsMd', enabled);
 		scheduleSaveBackend();
 	},
 

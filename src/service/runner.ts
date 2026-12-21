@@ -18,6 +18,7 @@
  * 状态全部在 ctx 里；本类只在一次 run 期间做「内存中的调度缓存」（busy 集合、delegate 分组、挂起原因），进程重启后这些缓存可以安全地重新推导。
  */
 
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentCtx, AgentDefinition, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, AgentRunRequest, AgentStreamEvent, BackgroundTask, ChildLink, CompressTrigger, ConversationRunStatus, LlmAttachmentRef, LlmMessage, LlmPurpose, LlmTriggerReason, MediaKind, ModeDefinition, ModeLimits, ModelConfig, ParamValue, StreamEventDraft, TokenUsage, ToolControl, ToolResult, ToolResultInfo, ToolSafety, UsageEntry } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG } from '@shared/agent';
@@ -40,6 +41,20 @@ import { parseTodoList, renderTodoList } from '../shared/todoList';
 
 const uid = () => Math.random().toString(36).slice(2, 12);
 const now = () => Date.now();
+
+/**
+ * 读工作目录（runningDir）下的 AGENTS.md 原文，给提示词模板的 {{ agentsMd }} 用。
+ * 设置页开关 injectAgentsMd 关掉时直接返回空串 —— 模板里就取不到内容。
+ * 文件不存在 / 读失败同样返回空串（目录里没有 AGENTS.md 是常态，不是错误）。
+ */
+function readAgentsMd(runningDir: string): string {
+	if (settings.injectAgentsMd === false) return '';
+	try {
+		return readFileSync(join(runningDir, 'AGENTS.md'), 'utf-8');
+	} catch {
+		return '';
+	}
+}
 
 /**
  * 上游「喘口气」就把整轮任务打死，是实测里最贵的一类失败。
@@ -444,6 +459,12 @@ export class AgentRunner {
 	private model: ModelConfig;
 	/** 工作目录：用户指定的那个；没指定时 = 本会话的临时工作空间 */
 	private runningDir: string;
+	/**
+	 * 工作目录下的 AGENTS.md 原文，开跑时读一次并固化。
+	 * 一次 run 内不再重读：既省 IO，也保证首条 system prompt 逐字节稳定（模板把它内嵌进去时不会中途变、炸掉缓存前缀）。
+	 * 设置页开关 injectAgentsMd 关掉 / 文件读不到时为空串 ⇒ 模板 {{ agentsMd }} 取不到内容。
+	 */
+	private agentsMd: string;
 	/** 工具安全性档位：本会话 chatConfig 里那份（缺省用 chatDefaults），开跑时固化，运行中改不影响本次 run */
 	private safety: ToolSafety;
 	private ctx: AgentCtx;
@@ -491,6 +512,7 @@ export class AgentRunner {
 		this.vars = params.vars ?? {};
 		this.model = params.request.model;
 		this.runningDir = params.request.runningDir?.trim() || join(ensureConversationDir(this.conversationId), 'workspace');	// // 工作目录 = 用户指定的那个；没指定就用本会话的临时工作空间。
+		this.agentsMd = readAgentsMd(this.runningDir);
 		this.safety = normalizeSafety(params.request.chatConfig?.safety ?? settings.chatDefaults.safety);
 		this.ctx = params.ctx;
 		this.options = params.options ?? {};
@@ -2131,6 +2153,7 @@ export class AgentRunner {
 			params: this.vars,
 			maxRounds: limits.maxRounds,
 			basePrompt: settings.basePrompt ?? '',
+			agentsMd: this.agentsMd,
 			runningDir: this.runningDir,
 			conversationDir: ensureConversationDir(this.conversationId),
 			safety: this.safety,

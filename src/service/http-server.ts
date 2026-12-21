@@ -824,6 +824,7 @@ export function startHttpServer(options: { channel?: string } = {}) {
 					providers: snapshot(settings.providers),
 					chatDefaults: snapshot(settings.chatDefaults),
 					basePrompt: settings.basePrompt ?? '',
+					injectAgentsMd: settings.injectAgentsMd !== false,
 					media: snapshot(settings.media) ?? DEFAULT_MEDIA_SETTINGS,
 					folders: snapshot(settings.folders),
 					mcpServers: snapshot(settings.mcpServers),
@@ -876,6 +877,14 @@ export function startHttpServer(options: { channel?: string } = {}) {
 					}
 					settings.basePrompt = patch.basePrompt;
 					keys.push('basePrompt');
+				}
+				if (patch.injectAgentsMd !== undefined) {
+					if (typeof patch.injectAgentsMd !== 'boolean') {
+						sendJson(res, 400, { ok: false, error: 'injectAgentsMd 必须是布尔值' });
+						return;
+					}
+					settings.injectAgentsMd = patch.injectAgentsMd;
+					keys.push('injectAgentsMd');
 				}
 				if (patch.media !== undefined) {
 					const imageQuality = patch.media?.imageQuality;

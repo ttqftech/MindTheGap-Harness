@@ -246,6 +246,11 @@ export interface PromptContext {
 	mode: ModeDefinition;
 	/** 基座提示词（settings.basePrompt，由调用方传入；模板里不写 `{{ basePrompt }}` 就不进入 system prompt） */
 	basePrompt: string;
+	/**
+	 * 工作目录（runningDir）下 AGENTS.md 的原文，由 Runner 在开跑时按 settings.injectAgentsMd 决定是否读入。
+	 * 开关关掉 / 文件不存在时为空串 ⇒ 模板里的 `{{ agentsMd }}` 取不到内容、`hasAgentsMd` 为 false。
+	 */
+	agentsMd?: string;
 	/** 本次 run 生效的模式参数（Composer 动态表单 → 覆盖 mode.json 的 params） */
 	params?: Record<string, unknown>;
 	/** 本次 run 的轮数上限（`limits.maxRounds` 插值后的值，由 Runner 传入） */
@@ -438,20 +443,23 @@ export function roundsWarnLevel(limits: ModeLimits | undefined, roundsRemaining:
  * | `agentId` `agentName` `agentInstanceId` | 本实例是谁 |
  * | `modeId` `modeName` `depth` `maxDepth` | 所处模式与层级 |
  * | `isRoot` `isSubAgent` `parentAgentInstanceId` | 树上位置（根实例没有父实例） |
- * | `platform` `shell` `time` | 运行环境（`time` 每次渲染都变，别放进 system prompt） |
+ * | `platform` `shell` | 运行环境 |
  * | `runningDir` `workspaceDir` `docsDir` `tmpDir` | 工作目录、临时工作空间与建议子目录 |
  * | `conversationDir` `backupsDir` `mtgBinaryDir` | 内务区、删除兜底目录、MTG 安装目录；`conversationDir` 缺省时相关变量为空串 |
  * | `safety` `safetyShellReview` `readOnly` | 工具安全性档位 |
  * | `basePrompt` | 基座提示词（模板里不写这个占位符就不会出现在 system prompt 里） |
+ * | `agentsMd` `hasAgentsMd` | 工作目录下 AGENTS.md 的原文 / 是否取到（受设置页开关 injectAgentsMd 控制） |
  * | `parentPrompt` `hasParentPrompt` | 父 Agent 下发的任务（子实例才有） |
  * | `tools` `hasTools` `hasTool` | 工具清单与 `hasTool.delegate` / `hasTool.shell` 之类的开关 |
  * | `delegatableAgents` `canDelegate` `depthExhausted` | 委托能力 |
  * | `mcpSection` `hasMcp` | MCP 外部工具说明 |
+ * | `skills` `hasSkills` | 已启用的 skill 清单（只有 `id` `name` `label` `description`，正文由 `use_skill` 按需读取） |
  *
  * ── B. 每轮变化的运行状态（只放 state.md） ─────────────────────
+ * | `time` | 当前时间（东八区）—— 每次渲染都变，别放进 system prompt |
  * | `todoList` `hasTodoList` `todoListEnabled` | 待办清单 |
  * | `children` `hasChildren` `unfinished` `hasUnfinished` | 子实例名册与尚未完成的子实例（含 `interruptReason`） |
- * | `backgroundTasks` `hasBackgroundTasks` `runningBackgroundTasks` `endedBackgroundTasks` | 后台任务（含已结束的；结束通知由 Runner 另拼尾部 system 消息） |
+ * | `backgroundTasks` `hasBackgroundTasks` `runningBackgroundTasks` `hasRunningBackgroundTasks` `endedBackgroundTasks` `hasEndedBackgroundTasks` | 后台任务（含已结束的；结束通知由 Runner 另拼尾部 system 消息） |
  * | `maxRounds` `rounds` `roundsRemaining` | 轮数上限、已跑轮数、剩余轮数 |
  * | `roundsWarn1` … `roundsWarnN` | 剩余轮数警告**电平**，互斥，只亮最高一档 |
  * | `ctxUsage` `ctxUsagePercent` `ctxRemaining` `ctxRemainingPercent` | 上下文用量（0~1 / 0~100）；模型没配上下文窗口时按 0 处理 |
@@ -461,7 +469,7 @@ export function roundsWarnLevel(limits: ModeLimits | undefined, roundsRemaining:
  * | `params` `mode.<var>` `<var>` | 模式参数三种等价写法；平铺时内置变量优先 |
  * | `stateChanged.<var>` | **边沿**量，只在值跟上轮不同时为真；判断「当前是什么状态」一律用上面的电平量 |
  *
- * `children` / `unfinished` 的每一项：`agentInstanceId` `agentId` `agentName` `depth`
+ * `children` / `unfinished` 的每一项：`agentInstanceId` `conversationId` `agentId` `agentName` `depth`
  * `status` `statusLabel` `taskLine` `interruptReason`。
  *
  * ⚠️ 档位号 N 由 `limits` 里 `roundsWarnAtRemaining<N>` / `ctxWarnAtRemaining<N>` 的键名决定
@@ -552,6 +560,11 @@ export function buildPromptScope(ctx: PromptContext): Record<string, unknown> {
 
 		// 基座（先占位，最后再渲染，避免自引用）
 		basePrompt: '',
+
+		// 工作目录下的 AGENTS.md 原文；开关关掉或文件不存在时 Runner 传空串。
+		// 原文作为变量值插入，不会被再次当模板解析，所以 AGENTS.md 里写 {{ }} 也是安全的。
+		agentsMd: ctx.agentsMd ?? '',
+		hasAgentsMd: !!(ctx.agentsMd && ctx.agentsMd.trim()),
 
 		// 父 Agent 下发的任务
 		parentPrompt,
