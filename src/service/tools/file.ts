@@ -22,8 +22,6 @@ function resolvePath(inputPath: string, runningDir: string): string {
 }
 
 const SEARCH_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.hutch', 'artifacts', '.cottontail-tmp', '.workbuddy']);
-const SEARCH_MAX_FILE_BYTES = 1024 * 1024;
-const SEARCH_MAX_RESULTS = 50;
 
 // #endregion
 
@@ -35,16 +33,43 @@ const SEARCH_MAX_RESULTS = 50;
  */
 
 const SNIFF_BYTES = 8 * 1000;	// 探测用采样长度（只读文件头，不整份加载）
-const TEXT_MAX_FILE_BYTES = 8 * 1000 * 1000;	// 文本单次读取的总字节上限：超过就直接拒绝（读 200 行不值得为 1GB 文件分配内存）
-const TEXT_DEFAULT_LIMIT = 200;	// 文本单次读取的默认行数上限
-const TEXT_MAX_LIMIT = 2000;	// 文本单次读取的最大行数上限
-const TEXT_MAX_LINE_CHARS = 500;	// 单行字符上限：minified js / 一行 2MB 的 json，只限行数是挡不住的
-const TEXT_MAX_RETURN_CHARS = 100 * 1000;	// 单次返回的总字符上限
-const TEXT_DEFAULT_RETURN_CHARS = 20 * 1000;	// 未显式指定 limit 时的单次返回字符上限：默认读取只是“随便看看”，降低 token 用量
-const BIN_DEFAULT_LIMIT = 256;
-const BIN_MAX_LIMIT = 4096;
 const BIN_PROBE_BYTES = 64;	// 二进制文件探测时头尾各探多少字节
 const BIN_SMALL_FILE = 512;	// 二进制文件小于这个大小就直接整份 dump（头尾会重叠）
+
+/**
+ * 文件工具限制 —— 原硬编码常量，现在由 service/runtimeParams.ts 在启动与每次 PATCH /api/settings 时推送。
+ * 每次 file_read / file_search 执行时读取，改完立刻生效。
+ */
+interface FileToolLimits {
+	maxFileBytes: number;			// 文本单次读取的总字节上限
+	defaultLimit: number;			// 文本单次读取的默认行数上限
+	maxLimit: number;				// 文本单次读取的最大行数上限
+	maxLineChars: number;			// 单行字符上限
+	maxReturnChars: number;			// 单次返回的总字符上限
+	defaultReturnChars: number;		// 未显式指定 limit 时的单次返回字符上限
+	binDefaultLimit: number;		// 二进制模式默认字节数
+	binMaxLimit: number;			// 二进制模式最大字节数
+	searchMaxFileBytes: number;		// file_search 单文件字节上限
+	searchMaxResults: number;		// file_search 最大结果数
+}
+
+let fileToolLimits: FileToolLimits = {
+	maxFileBytes: 8 * 1000 * 1000,
+	defaultLimit: 200,
+	maxLimit: 2000,
+	maxLineChars: 500,
+	maxReturnChars: 100 * 1000,
+	defaultReturnChars: 20 * 1000,
+	binDefaultLimit: 256,
+	binMaxLimit: 4096,
+	searchMaxFileBytes: 1024 * 1024,
+	searchMaxResults: 50,
+};
+
+/** 由 runtimeParams.ts 调用 */
+export function setFileToolLimits(next: Partial<FileToolLimits>): void {
+	fileToolLimits = { ...fileToolLimits, ...next };
+}
 
 type TextEncoding = 'utf-8' | 'utf-16le' | 'utf-16be' | 'latin1';
 
@@ -71,7 +96,7 @@ function readRange(path: string, offset: number, length: number, fileSize: numbe
 		}
 	} catch (err) {
 		// 运行时不支持 fd 定位读时的兜底：小文件整份读再切
-		if (fileSize > TEXT_MAX_FILE_BYTES) throw err;
+		if (fileSize > fileToolLimits.maxFileBytes) throw err;
 		return readFileSync(path).subarray(offset, offset + length);
 	}
 }
@@ -357,7 +382,7 @@ registerTool({
 	access: 'read',
 	description:
 		'读取文件内容，自动识别文本/二进制与编码。',
-		// `文本模式：按行返回，**恒带行号与总行数**，默认 ${TEXT_DEFAULT_LIMIT} 行（上限 ${TEXT_MAX_LIMIT}），超长行会截断，末尾提示下一段 offset；二进制模式：不输出内容，只给类型/大小/hexdump（默认头尾各 ${BIN_PROBE_BYTES} 字节，用 offset+limit 可指定字节区间，单次上限 ${BIN_MAX_LIMIT} 字节）。` +
+		// `文本模式：按行返回，**恒带行号与总行数**，默认 ${fileToolLimits.defaultLimit} 行（上限 ${fileToolLimits.maxLimit}），超长行会截断，末尾提示下一段 offset；二进制模式：不输出内容，只给类型/大小/hexdump（默认头尾各 ${BIN_PROBE_BYTES} 字节，用 offset+limit 可指定字节区间，单次上限 ${fileToolLimits.binMaxLimit} 字节）。` +
 		// '二进制分析（修图片、提取嵌入数据、逆向格式）请自己写脚本用 shell 执行，不要逐段硬读字节。' +
 		// '不确定内容在哪个文件时先用 file_search 或 file_list 定位。',
 	parameters: {
@@ -455,7 +480,7 @@ registerTool({
 						error: 'OFFSET_OUT_OF_RANGE',
 					};
 				}
-				const want = clampInt(args.limit, BIN_DEFAULT_LIMIT, 1, BIN_MAX_LIMIT);
+				const want = clampInt(args.limit, fileToolLimits.binDefaultLimit, 1, fileToolLimits.binMaxLimit);
 				const len = Math.min(want, size - off);
 				parts.push(hexdump(readRange(path, off, len, size), off));
 				rangeNote = `0x${off.toString(16)}-0x${(off + len).toString(16)}（${len} / ${size} 字节）`;
@@ -480,10 +505,10 @@ registerTool({
 
 		// ---------- 文本 ----------
 		const notes: string[] = [];
-		if (size > TEXT_MAX_FILE_BYTES) {
+		if (size > fileToolLimits.maxFileBytes) {
 			return {
 				success: false,
-				content: `文件 ${formatBytes(size)} 超过单次文本读取上限（${formatBytes(TEXT_MAX_FILE_BYTES)}）。请用 file_search 定位关键行，或用 shell 抽取片段（如 findstr / Select-String），或显式传 mode="binary" 只看指定字节区间。`,
+				content: `文件 ${formatBytes(size)} 超过单次文本读取上限（${formatBytes(fileToolLimits.maxFileBytes)}）。请用 file_search 定位关键行，或用 shell 抽取片段（如 findstr / Select-String），或显式传 mode="binary" 只看指定字节区间。`,
 				error: 'FILE_TOO_LARGE',
 			};
 		}
@@ -511,9 +536,9 @@ registerTool({
 
 		const lines = splitLines(content);
 
-		const offsetLine = Math.max(1, Math.floor(Number(args.offset ?? 1)) || 1);
-		const limit = clampInt(args.limit, TEXT_DEFAULT_LIMIT, 1, TEXT_MAX_LIMIT);
-		const maxReturnChars = args.limit === undefined ? TEXT_DEFAULT_RETURN_CHARS : TEXT_MAX_RETURN_CHARS;
+const offsetLine = Math.max(1, Math.floor(Number(args.offset ?? 1)) || 1);
+	const limit = clampInt(args.limit, fileToolLimits.defaultLimit, 1, fileToolLimits.maxLimit);
+	const maxReturnChars = args.limit === undefined ? fileToolLimits.defaultReturnChars : fileToolLimits.maxReturnChars;
 		if (offsetLine > lines.length) {
 			return {
 				success: false,
@@ -529,8 +554,8 @@ registerTool({
 		let endLine = offsetLine - 1;
 		for (let i = offsetLine - 1; i < lines.length && i < offsetLine - 1 + limit; i++) {
 			const textLine = lines[i].body;
-			const shown = textLine.length > TEXT_MAX_LINE_CHARS
-				? `${textLine.slice(0, TEXT_MAX_LINE_CHARS)} …(+${textLine.length - TEXT_MAX_LINE_CHARS} chars)`
+			const shown = textLine.length > fileToolLimits.maxLineChars
+				? `${textLine.slice(0, fileToolLimits.maxLineChars)} …(+${textLine.length - fileToolLimits.maxLineChars} chars)`
 				: textLine;
 			const rendered = `${String(i + 1).padStart(width)}→${shown}`;
 			if (body.length > 0 && chars + rendered.length > maxReturnChars) {
@@ -684,7 +709,7 @@ registerTool({
 				if (!entry.isFile()) continue;
 				if (exts.length > 0 && !exts.includes(extname(entry.name).toLowerCase())) continue;
 				try {
-					if (statSync(full).size > SEARCH_MAX_FILE_BYTES) continue;
+					if (statSync(full).size > fileToolLimits.searchMaxFileBytes) continue;
 					const text = readFileSync(full, 'utf-8');
 					// 跳过二进制：这里已经有解码后的字符串，判 NUL / 替换字符比例即可，不必再单独探测一遍文件头
 					if (looksBinaryText(text)) {
@@ -696,7 +721,7 @@ registerTool({
 						pattern.lastIndex = 0;
 						if (!pattern.test(lines[i])) continue;
 						hits.push(`${relative(root, full) || full}:${i + 1}: ${lines[i].trim().slice(0, 200)}`);
-						if (hits.length >= SEARCH_MAX_RESULTS) {
+						if (hits.length >= fileToolLimits.searchMaxResults) {
 							truncated = true;
 							return;
 						}

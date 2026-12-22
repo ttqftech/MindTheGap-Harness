@@ -14,11 +14,30 @@ import { registerTool } from './registry';
  * 这里只负责「工具长什么样、参数怎么校验、结果怎么拼成给模型看的文本」。
  */
 
-const WEB_MAX_CHARS = 20000;
-const SEARCH_DEFAULT_PAGES = 3;
-const SEARCH_MAX_PAGES = 10;
-const SEARCH_PAGE_CHARS = 4000;
-const SEARCH_TOTAL_CHARS = 24000;
+/**
+ * 网络工具限制 —— 原硬编码常量，现在由 service/runtimeParams.ts 在启动与每次 PATCH /api/settings 时推送。
+ * 涉及 web.ts / fetch.ts / engines.ts / rank.ts 的常量，统一收在 WebToolLimits。
+ */
+interface WebToolLimits {
+	maxChars: number;				// WEB_MAX_CHARS / DEFAULT_MAX_CHARS
+	searchDefaultPages: number;		// SEARCH_DEFAULT_PAGES
+	searchMaxPages: number;			// SEARCH_MAX_PAGES
+	searchPageChars: number;		// SEARCH_PAGE_CHARS
+	searchTotalChars: number;		// SEARCH_TOTAL_CHARS
+}
+
+let webToolLimits: WebToolLimits = {
+	maxChars: 20000,
+	searchDefaultPages: 3,
+	searchMaxPages: 10,
+	searchPageChars: 4000,
+	searchTotalChars: 24000,
+};
+
+/** 由 runtimeParams.ts 调用 */
+export function setWebToolLimits(next: Partial<WebToolLimits>): void {
+	webToolLimits = { ...webToolLimits, ...next };
+}
 
 /**
  * 抓取一个 URL 的正文，转成 Markdown（自动剥掉导航 / 脚本 / 样式等噪声，超长会截断）。
@@ -45,7 +64,7 @@ registerTool({
 				enum: ['auto', 'always', 'never'],
 				description: '是否用无头浏览器渲染。auto（默认）= HTTP 无有效正文时使用；never = 只用 HTTP（更快）',
 			},
-			maxChars: { type: 'integer', description: `最多返回多少字符，默认 ${WEB_MAX_CHARS}` },
+			maxChars: { type: 'integer', description: `最多返回多少字符，默认 ${webToolLimits.maxChars}` },
 			waitMs: { type: 'integer', description: '渲染时：页面加载完再等多久（毫秒），慢站点用，默认 0' },
 			selector: { type: 'string', description: '渲染时：等待该 CSS 选择器出现后再取正文（如 "#root"）' },
 		},
@@ -55,7 +74,7 @@ registerTool({
 		const outcome = await fetchUrl(String(args.url ?? ''), {
 			format: (args.format as FetchFormat) ?? 'auto',
 			render: (args.render as RenderPolicy) ?? 'auto',
-			maxChars: (args.maxChars as number) ?? WEB_MAX_CHARS,
+			maxChars: (args.maxChars as number) ?? webToolLimits.maxChars,
 			waitMs: args.waitMs as number | undefined,
 			selector: args.selector as string | undefined,
 			signal: ctx.signal,
@@ -117,14 +136,14 @@ registerTool({
 			query: { type: 'string', description: '检索词' },
 			limit: {
 				type: 'integer',
-				description: `展开正文的条数，默认 ${SEARCH_DEFAULT_PAGES}（最多 ${SEARCH_MAX_PAGES}）。2~3 条适合只要一个事实，4~6 条适合需要对照多个来源`,
+				description: `展开正文的条数，默认 ${webToolLimits.searchDefaultPages}（最多 ${webToolLimits.searchMaxPages}）。2~3 条适合只要一个事实，4~6 条适合需要对照多个来源`,
 			},
 			engines: {
 				type: 'array',
 				items: { type: 'string', enum: ['bing', 'baidu', 'sogou', 'so', 'google'] },
 				description: '引擎白名单（默认全部）。建议不填',
 			},
-			maxCharsPerPage: { type: 'integer', description: `每篇正文最多返回多少字符，默认 ${SEARCH_PAGE_CHARS}` },
+			maxCharsPerPage: { type: 'integer', description: `每篇正文最多返回多少字符，默认 ${webToolLimits.searchPageChars}` },
 		},
 		required: ['query'],
 	},
@@ -132,8 +151,8 @@ registerTool({
 		const query = String(args.query ?? '').trim();
 		if (!query) return { success: false, content: 'query 不能为空' };
 
-		const limitResults = Math.max(1, Math.min((args.limit as number) ?? SEARCH_DEFAULT_PAGES, SEARCH_MAX_PAGES));
-		const limitPerPage = Math.max(500, (args.maxCharsPerPage as number) ?? SEARCH_PAGE_CHARS);
+const limitResults = Math.max(1, Math.min((args.limit as number) ?? webToolLimits.searchDefaultPages, webToolLimits.searchMaxPages));
+	const limitPerPage = Math.max(500, (args.maxCharsPerPage as number) ?? webToolLimits.searchPageChars);
 
 		// ---- 1. 多引擎检索 ----
 		const searched = await searchEngines(query, {
@@ -205,8 +224,8 @@ registerTool({
 
 		let content = `${header}\n\n---\n\n${sections.join('\n\n---\n\n')}`;
 		let truncated = false;
-		if (content.length > SEARCH_TOTAL_CHARS) {
-			content = `${content.slice(0, SEARCH_TOTAL_CHARS)}\n\n...(搜索结果过长，已截断。需要更多内容时请用 web_fetch 直接打开链接)`;
+if (content.length > webToolLimits.searchTotalChars) {
+		content = `${content.slice(0, webToolLimits.searchTotalChars)}\n\n...(搜索结果过长，已截断。需要更多内容时请用 web_fetch 直接打开链接)`;
 			truncated = true;
 		}
 

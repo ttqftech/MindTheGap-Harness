@@ -13,7 +13,7 @@
 
 import type { AudioApi, LlmAttachmentRef, LlmAudioRef, LlmImageRef, LlmMessage, LlmTool, LlmToolCall, LlmVideoRef, MediaKind, ModelConfig, ModelTestResult, TokenUsage, LlmPurpose, LlmTriggerReason, LlmRequestRecord } from '@shared/agent';
 import { logMsg, safeParseJson } from '../../shared/utils';
-import { allocateLogId, appendRequestRecord, dumpPayload, getRequestLogOptions } from './requestLog';
+import { allocateLogId, appendRequestRecord, dumpPayload } from './requestLog';
 import { appendUsageFromRequest } from '../usage';
 
 // #region 类型
@@ -153,6 +153,22 @@ export interface LlmTimeouts {
 }
 
 /**
+ * LLM 超时配置 —— 原硬编码常量，现在由 service/runtimeParams.ts 在启动与每次 PATCH /api/settings 时推送。
+ * 环境变量覆盖保留（压测 / 本地调试用），fallback 来源从硬编码改为 config 对象。
+ */
+interface LlmTimeoutConfig {
+	idleMs: number;
+	totalMs: number;
+}
+
+let llmTimeoutConfig: LlmTimeoutConfig = { idleMs: 180_000, totalMs: 900_000 };
+
+/** 由 runtimeParams.ts 调用：把 settings.runtimeParams.llm 的超时字段推到本模块 */
+export function setLlmTimeouts(next: Partial<LlmTimeoutConfig>): void {
+	llmTimeoutConfig = { ...llmTimeoutConfig, ...next };
+}
+
+/**
  * 超时取值。默认值留得很宽（3 分钟没有新字节已经远超正常水平），
  * 宁可慢一点也不要把正常的大上下文请求误判成超时 —— 误判的代价是这一轮白跑加一次重试。
  * 环境变量覆盖只用于压测与本地调试（`artifacts/e2e/probe-llm-timeout.mjs`）。
@@ -163,8 +179,8 @@ export function resolveLlmTimeouts(): LlmTimeouts {
 		return Number.isFinite(n) && n > 0 ? n : fallback;
 	};
 	return {
-		idleMs: num('MTG_LLM_TIMEOUT_MS', 180_000),
-		totalMs: num('MTG_LLM_TIMEOUT_TOTAL_MS', 900_000),
+		idleMs: num('MTG_LLM_TIMEOUT_MS', llmTimeoutConfig.idleMs),
+		totalMs: num('MTG_LLM_TIMEOUT_TOTAL_MS', llmTimeoutConfig.totalMs),
 	};
 }
 
@@ -1125,7 +1141,6 @@ export async function callLlm(req: LlmRequest, meta: LlmCallMeta): Promise<LlmCa
 		stopTimers();
 		if (signal) signal.removeEventListener('abort', onExternalAbort);
 		const endedAt = Date.now();
-		const logOptions = getRequestLogOptions();
 		const loggedMessages = messagesWithoutAttachmentBase64(messages);	// 日志只保留附件名（不含 base64），避免 requestLog 被几张图撑成几十 MB
 		const record: LlmRequestRecord = {
 			seq,
@@ -1145,23 +1160,20 @@ export async function callLlm(req: LlmRequest, meta: LlmCallMeta): Promise<LlmCa
 			model: config.modelId,
 			format: config.apiFormat,
 			mock: isMock,
+			// 请求形状 + 内容一律完整组装：要不要落盘、落多少由 requestLog 按等级裁剪，这里不读日志配置（单向流入，模型层不感知设置）
 			request: {
 				messageCount: messages.length,
 				toolCount: tools.length,
-				toolNames: logOptions.includeToolNames ? toolNames : undefined,
+				toolNames,
 				systemPromptChars: leadSystemText.length,
 				systemPromptHash: leadSystemText ? hashString(leadSystemText) : undefined,
-				// 尾部 system 消息（effort / state）：每轮可能不同，是**预期**的，不计入前缀稳定性
 				tailSystemChars: tailSystemText.length,
 				tailSystemHash: tailSystemText ? hashString(tailSystemText) : undefined,
 				totalChars: JSON.stringify(loggedMessages).length + JSON.stringify(tools).length,
 				stream: true,
-				// 等级 ≥「仅输入」时把 messages 原文一起存下（界面上「导出详细信息」靠它）；
-				// 默认等级只留形状，日志体积与本项目历史上的 requestLog 一致。
-				messages: logOptions.level === 'default' ? undefined : loggedMessages,
+				messages: loggedMessages,
 			},
-			// 只有「完整」才落输出：等级「仅输入」的语义就是「只看模型看到了什么」
-			response: logOptions.level === 'full'
+			response: outputText || outputReasoning
 				? { text: outputText || undefined, reasoning: outputReasoning || undefined }
 				: undefined,
 			status,

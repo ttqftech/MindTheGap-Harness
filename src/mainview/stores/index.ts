@@ -13,8 +13,8 @@
 import { createStore, produce } from 'solid-js/store';
 import { localSettings, isElectrobunEnv } from '@mainview/bridges/localBridge';
 import * as agentBridge from '@mainview/bridges/agentBridge';
-import type { AgentCtx, ChatConfig, ConversationMeta, ConversationRunStatus, DiscussionGroup, GroupConfigPatch, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, SkillCatalog, VideoQuality } from '@shared/agent';
-import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS } from '@shared/agent';
+import type { AgentCtx, RuntimeParams, ChatConfig, ConversationMeta, ConversationRunStatus, DiscussionGroup, GroupConfigPatch, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, SkillCatalog, VideoQuality } from '@shared/agent';
+import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DEFAULT_RUNTIME_PARAMS } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { createEmptyOverlay, mergeOverlayCtx, type OverlayCtx } from '@mainview/logic/projection';
 import { sameParamValue } from '@shared/modeParams';
@@ -80,7 +80,7 @@ export interface AuthState {
 }
 
 /** 设置面板的 Tab id。分组（本机 / 服务）见 App/Settings/Settings.tsx */
-export type SettingsTabId = '外观' | '用量' | '服务' | '模型' | '媒体' | '提示词' | '插件 / 模式' | 'MCP' | '用户管理' | '技能';
+export type SettingsTabId = '外观' | '用量' | '服务' | '模型' | '媒体' | '提示词' | '插件 / 模式' | 'MCP' | '技能' | '运行参数' | '用户管理';
 
 export type UIState = {
 	leftSidebarWidth: number;
@@ -117,6 +117,7 @@ export type AppState = {
 	mcpStatus: McpServerStatus[];	// MCP 运行态（后端内存维护，不持久化）
 	media: MediaSettings;	// 图片 / 视频输入的默认清晰度（后端 settings.media 的镜像）
 	mock: { enabled: boolean; scenario: string; scenarios: { id: string; label: string }[] };	// 内置 mock 开关（后端 settings.debug.mock）。开发用：LLM 走假模型，**工具仍真实执行**）
+	runtimeParams: RuntimeParams;	// 运行参数常量（原硬编码常量，后端 settings.runtimeParams 的镜像；由「运行参数」设置页编辑）
 };
 
 // #endregion
@@ -183,7 +184,13 @@ export const defaultState: AppState = {
 	mcpStatus: [],
 	media: { ...DEFAULT_MEDIA_SETTINGS },
 	mock: { enabled: false, scenario: 'web', scenarios: [] },
+	runtimeParams: cloneRuntimeParams(DEFAULT_RUNTIME_PARAMS),
 };
+
+/** 深拷贝运行参数配置（嵌套对象多，避免改动 DEFAULT_RUNTIME_PARAMS 的活引用） */
+function cloneRuntimeParams(src: RuntimeParams): RuntimeParams {
+	return JSON.parse(JSON.stringify(src)) as RuntimeParams;
+}
 
 export const [state, setState] = createStore<AppState>(defaultState);
 
@@ -388,6 +395,7 @@ function collectSettingsPatch(): SettingsPatch {
 		media: state.media,
 		folders: state.folders,
 		disabledSkills: state.skillCatalog.disabledSkills,
+		runtimeParams: state.runtimeParams,
 	})) as SettingsPatch;
 }
 
@@ -492,6 +500,7 @@ export async function loadBackendState(): Promise<void> {
 		setState('folders', settingsSnapshot.folders);
 		setState('mcpServers', settingsSnapshot.mcpServers);
 		setState('mock', settingsSnapshot.mock);
+		setState('runtimeParams', cloneRuntimeParams(settingsSnapshot.runtimeParams ?? DEFAULT_RUNTIME_PARAMS));
 	}
 	setState('modes', modes);
 	setState('skillCatalog', skills);
@@ -1016,6 +1025,11 @@ export const actions = {
 	},
 	setMediaVideoQuality(quality: VideoQuality) {
 		setState('media', 'videoQuality', quality);
+		scheduleSaveBackend();
+	},
+	/** 运行参数常量：整块替换（设置页编辑完一个子块后写回），走和 providers 一样的防抖写盘 */
+	setRuntimeParams(next: RuntimeParams) {
+		setState('runtimeParams', cloneRuntimeParams(next));
 		scheduleSaveBackend();
 	},
 	setViewMode(mode: ViewMode) {

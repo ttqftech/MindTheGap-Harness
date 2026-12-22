@@ -289,7 +289,20 @@ export function resolveEngineIds(ids?: string[]): EngineSpec[] {
 
 // #region 抓取 + 合并
 
-const ENGINE_TIMEOUT_MS = 9000;
+/**
+ * 搜索引擎超时 —— 原硬编码常量，现在由 service/runtimeParams.ts 推送。
+ * 故意独立定义：engines.ts 不 import web.ts（避免与 web.ts → engines.ts 成环）。
+ */
+interface EngineToolLimits {
+	timeoutMs: number;
+}
+
+let engineToolLimits: EngineToolLimits = { timeoutMs: 9000 };
+
+/** 由 runtimeParams.ts 调用 */
+export function setEngineToolLimits(next: Partial<EngineToolLimits>): void {
+	engineToolLimits = { ...engineToolLimits, ...next };
+}
 
 export interface EngineReport {
 	id: string;
@@ -316,7 +329,7 @@ export interface SearchEnginesResult {
 
 async function runEngine(spec: EngineSpec, query: string, signal?: AbortSignal): Promise<{ spec: EngineSpec; hits: EngineHit[]; error?: string }> {
 	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(), ENGINE_TIMEOUT_MS);
+	const timer = setTimeout(() => ctrl.abort(), engineToolLimits.timeoutMs);
 	const onAbort = () => ctrl.abort();
 	signal?.addEventListener('abort', onAbort, { once: true });
 	try {
@@ -338,7 +351,7 @@ async function runEngine(spec: EngineSpec, query: string, signal?: AbortSignal):
 		return { spec, hits };
 	} catch (err) {
 		const e = err as Error;
-		return { spec, hits: [], error: e?.name === 'AbortError' ? `超时（${ENGINE_TIMEOUT_MS}ms）` : e?.message ?? String(err) };
+		return { spec, hits: [], error: e?.name === 'AbortError' ? `超时（${engineToolLimits.timeoutMs}ms）` : e?.message ?? String(err) };
 	} finally {
 		clearTimeout(timer);
 		signal?.removeEventListener('abort', onAbort);

@@ -18,11 +18,23 @@ import type { BackgroundTask, BackgroundTaskStatus } from '@shared/agent';
 import { logMsg } from '@shared/utils';
 import { createShellStreamDecoder, type ShellStreamDecoder } from './textEncoding';
 
-/** 每个任务最多保留多少输出字符（超出只留尾部） */
-const MAX_OUTPUT = 200_000;
+/**
+ * 后台任务限制 —— 原硬编码常量，现在由 service/runtimeParams.ts 在启动与每次 PATCH /api/settings 时推送。
+ */
+interface BackgroundToolLimits {
+	maxOutput: number;			// 每个任务最多保留多少输出字符（超出只留尾部）
+	startGraceMs: number;		// 启动判定的宽限窗口：窗口内就退出的，不算「已经跑起来了」
+}
 
-/** 启动判定的宽限窗口：窗口内就退出的，不算「已经跑起来了」 */
-const START_GRACE_MS = 1000;
+let backgroundToolLimits: BackgroundToolLimits = {
+	maxOutput: 200_000,
+	startGraceMs: 1000,
+};
+
+/** 由 runtimeParams.ts 调用 */
+export function setBackgroundToolLimits(next: Partial<BackgroundToolLimits>): void {
+	backgroundToolLimits = { ...backgroundToolLimits, ...next };
+}
 
 const uid = () => Math.random().toString(36).slice(2, 8);
 
@@ -72,8 +84,8 @@ function meta(task: InnerBackgroundTask): BackgroundTask {
 /** 纯追加 + 尾部截断（不做通道标记；我们自己的 `[已由用户停止]` 之类也走这里） */
 function appendOutput(task: InnerBackgroundTask, chunk: string): void {
 	task.output += chunk;
-	if (task.output.length > MAX_OUTPUT) {
-		const cut = task.output.length - MAX_OUTPUT;
+	if (task.output.length > backgroundToolLimits.maxOutput) {
+		const cut = task.output.length - backgroundToolLimits.maxOutput;
 		task.output = task.output.slice(cut);
 		task.droppedChars += cut;
 		task.cursor = Math.max(0, task.cursor - cut);
@@ -214,7 +226,7 @@ export async function startTask(opts: StartOptions): Promise<StartResult> {
 	// ⚠️ 判「起来没起来」只能靠**它 600ms 后还活着吗**，不能等 `spawn` 事件：
 	//    shell:true 下 cmd.exe / sh 几乎是立刻 spawn 成功的，命令本身写错也照样 spawn
 	await Promise.race([done, new Promise<void>((resolve) => {
-		const timer = setTimeout(resolve, START_GRACE_MS);
+		const timer = setTimeout(resolve, backgroundToolLimits.startGraceMs);
 		(timer as unknown as { unref?: () => void }).unref?.();
 	})]);
 

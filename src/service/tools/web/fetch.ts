@@ -75,9 +75,26 @@ export interface FetchOutcome {
 
 // #region 常量
 
-const DEFAULT_MAX_CHARS = 20000;
-const HTTP_TIMEOUT_MS = 20000;
-const RENDER_TIMEOUT_MS = 25000;
+/**
+ * fetch 工具限制 —— 原硬编码常量，现在由 service/runtimeParams.ts 推送。
+ * 故意与 web.ts 的 webToolLimits 分开定义：web.ts  import fetch.ts，反过来会成环。
+ */
+interface FetchToolLimits {
+	maxChars: number;
+	httpTimeoutMs: number;
+	renderTimeoutMs: number;
+}
+
+let fetchToolLimits: FetchToolLimits = {
+	maxChars: 20000,
+	httpTimeoutMs: 20000,
+	renderTimeoutMs: 25000,
+};
+
+/** 由 runtimeParams.ts 调用 */
+export function setFetchToolLimits(next: Partial<FetchToolLimits>): void {
+	fetchToolLimits = { ...fetchToolLimits, ...next };
+}
 
 /**
  * 「正文太薄」的判定：HTML 拿回来一大堆，实义文字却没几个 → 空壳，交给浏览器。
@@ -144,7 +161,7 @@ export async function fetchUrl(inputUrl: string, opts: FetchOptions = {}): Promi
 	const url = String(inputUrl ?? '').trim();
 	const format: FetchFormat = opts.format ?? 'auto';
 	const render: RenderPolicy = opts.render ?? 'auto';
-	const maxChars = opts.maxChars && opts.maxChars > 0 ? opts.maxChars : DEFAULT_MAX_CHARS;
+	const maxChars = opts.maxChars && opts.maxChars > 0 ? opts.maxChars : fetchToolLimits.maxChars;
 
 	if (!/^https?:\/\//i.test(url)) {
 		return {
@@ -209,7 +226,7 @@ export async function fetchUrl(inputUrl: string, opts: FetchOptions = {}): Promi
 /** 走 HTTP：返回结果里 needRender=true 表示「拿到了 HTML 但正文太薄，建议渲染」 */
 async function fetchViaHttp(url: string, opts: { format: FetchFormat; maxChars: number; timeoutMs?: number; signal?: AbortSignal }): Promise<FetchOutcome & { needRender?: boolean }> {
 	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? HTTP_TIMEOUT_MS);
+	const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? fetchToolLimits.httpTimeoutMs);
 	const onAbort = () => ctrl.abort();
 	opts.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -259,7 +276,7 @@ async function fetchViaHttp(url: string, opts: { format: FetchFormat; maxChars: 
 		};
 	} catch (err) {
 		const e = err as Error;
-		const msg = e?.name === 'AbortError' ? `请求超时或被中断（${opts.timeoutMs ?? HTTP_TIMEOUT_MS}ms）` : e?.message ?? String(err);
+		const msg = e?.name === 'AbortError' ? `请求超时或被中断（${opts.timeoutMs ?? fetchToolLimits.httpTimeoutMs}ms）` : e?.message ?? String(err);
 		return {
 			ok: false, url, finalUrl: url, via: 'http', format: 'text',
 			content: '', chars: 0, truncated: false,
@@ -274,12 +291,12 @@ async function fetchViaHttp(url: string, opts: { format: FetchFormat; maxChars: 
 /** 走浏览器渲染（单 URL 包装） */
 function renderOne(url: string, opts: FetchOptions): FetchOutcome & { needRender?: boolean } {
 	const format: RenderFormat = (opts.format === 'auto' || opts.format === 'raw' || !opts.format ? 'markdown' : opts.format) as RenderFormat;
-	const maxChars = opts.maxChars ?? DEFAULT_MAX_CHARS;
+	const maxChars = opts.maxChars ?? fetchToolLimits.maxChars;
 	const [page] = renderUrlsViaBrowser([url], {
 		format,
 		waitMs: opts.waitMs,
 		selector: opts.selector,
-		timeoutMs: opts.timeoutMs ?? RENDER_TIMEOUT_MS,
+		timeoutMs: opts.timeoutMs ?? fetchToolLimits.renderTimeoutMs,
 		concurrency: 1,
 	});
 
@@ -326,7 +343,7 @@ export async function fetchMany(urls: string[], opts: FetchOptions = {}): Promis
 	if (list.length === 0) return [];
 
 	const format: FetchFormat = opts.format ?? 'auto';
-	const maxChars = opts.maxChars ?? DEFAULT_MAX_CHARS;
+	const maxChars = opts.maxChars ?? fetchToolLimits.maxChars;
 	const render: RenderPolicy = opts.render ?? 'auto';
 
 	const httpPass = await Promise.all(
@@ -349,7 +366,7 @@ export async function fetchMany(urls: string[], opts: FetchOptions = {}): Promis
 			format: browserFormat,
 			waitMs: opts.waitMs,
 			selector: opts.selector,
-			timeoutMs: opts.timeoutMs ?? RENDER_TIMEOUT_MS,
+			timeoutMs: opts.timeoutMs ?? fetchToolLimits.renderTimeoutMs,
 			concurrency: Math.min(3, renderTargets.length),
 		});
 	}

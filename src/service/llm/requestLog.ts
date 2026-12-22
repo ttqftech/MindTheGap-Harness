@@ -13,7 +13,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { LlmRequestRecord, RequestLogLevel } from '@shared/agent';
+import type { LlmRequestRecord, RequestLogConfig } from '@shared/agent';
 import { conversationDir } from '../storage';
 
 // #region 常量
@@ -24,30 +24,18 @@ const ROTATED_NAME = 'requestLog.1.jsonl';
 
 // #endregion
 
-// #region 配置注入（避免 requestLog 依赖 storage 的 settings 代理形状）
+// #region 配置注入（模块自己的 config 对象，由 service/runtimeParams.ts 统一推送）
 
-export interface RequestLogOptions {
-	enabled: boolean;
-	includeToolNames: boolean;
-	maxBytes: number;
-	dumpPayload: boolean;
-	level: RequestLogLevel;
-}
-
-let options: RequestLogOptions = {
+/** 运行时配置，形状直接复用共享的 RequestLogConfig —— 不再另写一份 RequestLogOptions */
+let options: RequestLogConfig = {
 	enabled: true,
-	includeToolNames: true,
 	maxBytes: DEFAULT_MAX_BYTES,
 	dumpPayload: false,
 	level: 'default',
 };
 
-export function setRequestLogOptions(next: Partial<RequestLogOptions>): void {
-	options = { ...options, ...next };
-}
-
-export function getRequestLogOptions(): RequestLogOptions {
-	return options;
+export function setRequestLogOptions(next: RequestLogConfig): void {
+	options = { ...next };
 }
 
 // #endregion
@@ -127,12 +115,18 @@ function flushNow(conversationId: string) {
 	}
 }
 
-/** 把一条记录排进写队列（同一条链，整行写入） */
+/**
+ * 把一条记录排进写队列（同一条链，整行写入）。
+ *
+ * 记录由 llm/model.ts **完整组装**（形状 + messages + response 全给），这里按等级做裁剪 —— 模型层不读日志配置，写多少只由本模块决定：
+ * - `default`：只留形状，丢掉 messages 全文
+ * - `input`：留 messages，丢掉 response
+ * - `full`：都留
+ */
 function enqueue(conversationId: string, record: LlmRequestRecord) {
 	if (!options.enabled) return;
-	if (options.includeToolNames === false && record.request?.toolNames) {
-		delete record.request.toolNames;
-	}
+	if (options.level === 'default' && record.request) delete record.request.messages;
+	if (options.level !== 'full') delete record.response;
 	const list = pendingLines.get(conversationId) ?? [];
 	list.push(JSON.stringify(record));
 	pendingLines.set(conversationId, list);

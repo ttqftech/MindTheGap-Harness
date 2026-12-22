@@ -19,6 +19,7 @@ import { loadGroups, loadSettings, settings, snapshot } from './storage';
 import { migrateGroupSeq } from './groupSeqMigration';
 import { healGroups } from './groupManager';
 import { startHttpServer, gracefulShutdown } from './http-server';
+import { initRuntimeParams } from './runtimeParams';
 import { mcpManager } from './mcp/manager';
 import { logMsg } from '../shared/utils';
 
@@ -28,6 +29,7 @@ const channel =
 	'unknown';
 
 await loadSettings();
+initRuntimeParams();	// 把 settings.runtimeParams 推到各模块的 config 对象（启动触发点）
 await loadGroups();
 migrateGroupSeq();	// 老讨论组补 groupSeq 水位线（幂等，见 groupSeqMigration.ts）
 healGroups();	// 修掉「主会话没了的组」与「指向不存在的组的会话」（幂等，见 groupManager.healGroups）

@@ -63,8 +63,29 @@ function readAgentsMd(runningDir: string): string {
  * 只在「看起来是瞬时的」错误上重试——参数错、鉴权失败、用户取消都要立刻往外抛，重试试不出来还会让用户在界面上多等半分钟。
  */
 const TRANSIENT_LLM_ERROR = /(timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|socket hang up|fetch failed|terminated|bad gateway|service unavailable|internal server error|InternalServerError|Too Many Requests|\b(429|500|502|503|504)\b)/i;
-const LLM_TRANSIENT_RETRIES = 2;
-const LLM_TRANSIENT_BACKOFF_MS = [1500, 6000];
+
+/**
+ * LLM 重试配置 —— 原硬编码常量，现在由 service/runtimeParams.ts 在启动与每次 PATCH /api/settings 时推送。
+ * 模块内部只暴露 setter / getter，不 import settings。
+ */
+interface LlmRetryConfig {
+	transientRetries: number;
+	transientBackoffMs: number[];
+	emptyRetries: number;
+	emptyBackoffMs: number[];
+}
+
+let llmRetryConfig: LlmRetryConfig = {
+	transientRetries: 2,
+	transientBackoffMs: [1500, 6000],
+	emptyRetries: 8,
+	emptyBackoffMs: [1500, 3000, 6000, 10000, 15000, 15000, 20000, 20000],
+};
+
+/** 由 runtimeParams.ts 调用：把 settings.runtimeParams.llm 推到本模块的 config 对象 */
+export function setLlmRetryConfig(next: Partial<LlmRetryConfig>): void {
+	llmRetryConfig = { ...llmRetryConfig, ...next };
+}
 
 /**
  * 空壳响应的重试预算比其他瞬时错误宽。
@@ -79,8 +100,6 @@ const LLM_TRANSIENT_BACKOFF_MS = [1500, 6000];
  * 按次数算致死率会低估；改成**再加两次、单次退避封顶 20s**（总等待 ≈2 分钟），把「丢掉整轮连同已经改对的代码」
  * 换成「多等一分半」——空壳不计费，这笔账始终划算。
  */
-const LLM_EMPTY_RETRIES = 8;
-const LLM_EMPTY_BACKOFF_MS = [1500, 3000, 6000, 10000, 15000, 15000, 20000, 20000];
 
 const isTransientLlmError = (e: unknown) => {
 	const err = e as Error & { name?: string; status?: number };
@@ -112,11 +131,12 @@ const isEmptyAgentTurn = (result: Awaited<ReturnType<typeof callLlm>>, meta: Par
 	&& !result.usage?.total;
 
 const callLlmWithRetry: typeof callLlm = async (...args) => {
+	const cfg = llmRetryConfig;	// 开跑时取一次快照：一次 run 内不变，避免中途变更导致退避表与已等待时间错位
 	let lastErr: unknown;
 	for (let attempt = 0; ; attempt++) {
 		if (attempt > 0) {
 			const empty = (lastErr as Error)?.name === 'LlmEmptyResponseError';
-			const wait = (empty ? LLM_EMPTY_BACKOFF_MS : LLM_TRANSIENT_BACKOFF_MS)[attempt - 1] ?? 15000;
+			const wait = (empty ? cfg.emptyBackoffMs : cfg.transientBackoffMs)[attempt - 1] ?? 15000;
 			logMsg.error(`[Runner] LLM 调用出错（${(lastErr as Error)?.message?.slice(0, 90)}），${wait}ms 后第 ${attempt} 次重试`);
 			await new Promise((r) => setTimeout(r, wait));
 		}
@@ -127,7 +147,7 @@ const callLlmWithRetry: typeof callLlm = async (...args) => {
 		} catch (e) {
 			lastErr = e;
 			if (!isTransientLlmError(e)) throw e;
-			if (attempt >= ((e as Error)?.name === 'LlmEmptyResponseError' ? LLM_EMPTY_RETRIES : LLM_TRANSIENT_RETRIES)) throw e;
+			if (attempt >= ((e as Error)?.name === 'LlmEmptyResponseError' ? cfg.emptyRetries : cfg.transientRetries)) throw e;
 		}
 	}
 };
@@ -309,12 +329,23 @@ const COMPRESS_TAIL_PROMPT = [
  *    更硬的原因：openai-chat 的 thinking 模型要求历史 assistant 回传 `reasoning_content`，
  *    字段缺失直接 400（`The reasoning_content in the thinking mode must be passed back`）。
  *    所以正文与思考都只在超长时留头尾，不做「老轮次删除」。
+ *
+ * 值由 service/runtimeParams.ts 推送（原硬编码 COMPRESS_MAX_FIELD_CHARS）。
  */
-const COMPRESS_MAX_FIELD_CHARS = 40_000;
+interface CompressConfig {
+	maxFieldChars: number;
+}
+
+let compressConfig: CompressConfig = { maxFieldChars: 40_000 };
+
+/** 由 runtimeParams.ts 调用 */
+export function setCompressConfig(next: Partial<CompressConfig>): void {
+	compressConfig = { ...compressConfig, ...next };
+}
 
 /** 超长文本留头尾：头是动机 / 命令，尾是结论 / 退出码 */
 function trimOversizedText(text: string): string {
-	if (text.length <= COMPRESS_MAX_FIELD_CHARS) return text;
+	if (text.length <= compressConfig.maxFieldChars) return text;
 	const headChars = 24_000;
 	const tailChars = 8_000;
 	return `${text.slice(0, headChars)}\n…[中间 ${text.length - headChars - tailChars} 字符已省略]\n${text.slice(-tailChars)}`;

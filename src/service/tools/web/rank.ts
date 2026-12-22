@@ -66,9 +66,18 @@ export interface RankOutcome {
 
 // #region 动态 Schema
 
-const MAX_DESC_CHARS = 110;
+/**
+ * 搜索结果摘要截断长度 —— 原硬编码常量，现在由 service/runtimeParams.ts 推送。
+ * 独立定义：rank.ts 不 import web.ts（避免与 web.ts → rank.ts 成环）。
+ */
+let rankMaxDescChars = 110;
 
-function clip(text: string, max = MAX_DESC_CHARS): string {
+/** 由 runtimeParams.ts 调用 */
+export function setRankMaxDescChars(value: number): void {
+	rankMaxDescChars = value;
+}
+
+function clip(text: string, max = rankMaxDescChars): string {
 	const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
 	return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }

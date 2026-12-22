@@ -567,23 +567,35 @@ export function healGroups(): void {
 
 // #region 轮转协调器（主会话的 run）
 
-/** 圈数硬上限的兜底值：不设太低，常规退出仍靠「整圈全弃权」或用户停止 */
-const DEFAULT_GROUP_MAX_ROUNDS = 8;
-const MAX_GROUP_MAX_ROUNDS = 50;
+/**
+ * 讨论组圈数限制 —— 原硬编码常量，现在由 service/runtimeParams.ts 推送。
+ * 兜底值不设太低，常规退出仍靠「整圈全弃权」或用户停止。
+ */
+interface GroupLimits {
+	maxRounds: number;		// 老组没存 maxRounds 时的兜底
+	maxMaxRounds: number;	// 圈数硬上限
+}
+
+let groupLimits: GroupLimits = { maxRounds: 8, maxMaxRounds: 50 };
+
+/** 由 runtimeParams.ts 调用 */
+export function setGroupLimits(next: Partial<GroupLimits>): void {
+	groupLimits = { ...groupLimits, ...next };
+}
 
 function clampGroupRounds(value: unknown): number | null {
 	const n = typeof value === 'string' ? Number(value) : value;
 	if (typeof n !== 'number' || !Number.isFinite(n)) return null;
-	return Math.min(MAX_GROUP_MAX_ROUNDS, Math.max(1, Math.round(n)));
+	return Math.min(groupLimits.maxMaxRounds, Math.max(1, Math.round(n)));
 }
 
 /**
- * 圈数上限只有一个来源：groups.json 里这个组自己的 `maxRounds`（老组没存 = 兜底 8 圈）。
+ * 圈数上限只有一个来源：groups.json 里这个组自己的 `maxRounds`（老组没存 = 兜底 settings.runtimeParams.group.maxRounds）。
  * ⚠️ 它不是会话的聊天配置，也不看 modeId —— 主会话的 Composer 只管成员参数，
  *    组级调度参数由组对象持有，解散时随组一起消失。
  */
 function groupMaxRoundsFor(group: DiscussionGroup): number {
-	return clampGroupRounds(group.maxRounds) ?? DEFAULT_GROUP_MAX_ROUNDS;
+	return clampGroupRounds(group.maxRounds) ?? groupLimits.maxRounds;
 }
 
 const coordinators = new Map<string, GroupCoordinator>();	// mainConversationId → 协调器

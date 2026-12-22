@@ -10,8 +10,8 @@
 
 import { createReadStream, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, GroupConfigPatch, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, RequestLogLevel, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, UsageTimeRange, UserConfig } from '@shared/agent';
-import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DRAFT_MEDIA_CONVERSATION_ID, IMAGE_QUALITY_VALUES, VIDEO_QUALITY_VALUES } from '@shared/agent';
+import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, GroupConfigPatch, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, UsageTimeRange, UserConfig } from '@shared/agent';
+import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DEFAULT_RUNTIME_PARAMS, DRAFT_MEDIA_CONVERSATION_ID, IMAGE_QUALITY_VALUES, VIDEO_QUALITY_VALUES } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import * as agentRunner from './runner';
 import * as runManager from './runManager';
@@ -22,13 +22,14 @@ import { normalizeSafety } from './safety';
 import { setMockResolver, testModelConnectivity } from './llm/model';
 import { summarizeConversationTitle } from './title';
 import { ensureMockServer, MOCK_SCENARIOS, setMockScenario } from './llm/mock';
-import { clearRequests, readRequest, readRequests, setRequestLogOptions } from './llm/requestLog';
+import { clearRequests, readRequest, readRequests } from './llm/requestLog';
 import { loadUsage, queryUsage, rebuildUsage, flushUsage } from './usage';
 import { deleteUserPlugin, getLoadErrors, listModes, listPlugins, loadAllPlugins, resolveUserPluginsDir, saveModeJson } from './plugins/loader';
 import { deleteUserSkill, getSkill, getSkillLoadErrors, isSkillLoaded, listSkills, reloadSkills, resolveGlobalSkillsDir, resolveMindthegapSkillsDir } from './skills/loader';
 import { mcpManager } from './mcp/manager';
 import * as background from './background';
 import { settings, conversations, conversationMetas, getConversationCtxById, createConversation, getFolderExtraInfo, snapshot, defaultMcpServers, flushAll } from './storage';
+import { syncAllRuntimeParams, normalizeRuntimeParams } from './runtimeParams';
 import { guessMimeByFileName, attachmentPath, prepareMedia, uploadRaw } from './attachments';
 import { logMsg } from '../shared/utils';
 import { handleSessionUpgrade, closeAllSessionSockets } from './sessionWs';
@@ -833,6 +834,7 @@ export function startHttpServer(options: { channel?: string } = {}) {
 						scenario: mock?.scenario ?? 'web',
 						scenarios: MOCK_SCENARIOS,
 					},
+					runtimeParams: snapshot(settings.runtimeParams) ?? DEFAULT_RUNTIME_PARAMS,
 				};
 				sendJson(res, 200, result);
 				return;
@@ -912,6 +914,16 @@ export function startHttpServer(options: { channel?: string } = {}) {
 					settings.disabledSkills = patch.disabledSkills;
 					keys.push('disabledSkills');
 				}
+				if (patch.runtimeParams !== undefined) {
+					const invalid = normalizeRuntimeParams(patch.runtimeParams);
+					if (invalid) {
+						sendJson(res, 400, { ok: false, error: `runtimeParams 不合法：${invalid}` });
+						return;
+					}
+					settings.runtimeParams = patch.runtimeParams;
+					syncAllRuntimeParams();
+					keys.push('runtimeParams');
+				}
 				sendJson(res, 200, { ok: true, keys });
 				return;
 			}
@@ -973,36 +985,6 @@ export function startHttpServer(options: { channel?: string } = {}) {
 				};
 				logMsg(`[HttpServer] 内置 mock：${settings.debug.mock.enabled ? `开（${settings.debug.mock.scenario}）` : '关'}`);
 				sendJson(res, 200, { ok: true, ...settings.debug.mock, scenarios: MOCK_SCENARIOS });
-				return;
-			}
-
-			// #endregion
-
-			// #region 设置 — LLM 请求日志等级
-
-			// 只暴露「等级」这一项：enabled / maxBytes 等仍是 settings.json 里的手工项
-			if (req.method === 'GET' && path === '/api/settings/request-log') {
-				sendJson(res, 200, { level: getRequestLogOptionsFromSettings().level });
-				return;
-			}
-
-			if (req.method === 'PUT' && path === '/api/settings/request-log') {
-				const body = await readBody(req);
-				const params = JSON.parse(body || '{}') as { level?: string };
-				const requested = params.level;
-				// 三档：默认（只留形状）/ 仅输入（messages 全文）/ 完整（入参 + 输出）
-				if (requested !== 'default' && requested !== 'input' && requested !== 'full') {
-					sendJson(res, 400, { ok: false, error: "level 只能是 'default' / 'input' / 'full'" });
-					return;
-				}
-				// 整份写回：老 settings.json 里可能连 requestLog 都没有，四要素由读侧兜底
-				const level: RequestLogLevel = requested;
-				const next = { ...getRequestLogOptionsFromSettings(), level };
-				settings.debug = { ...settings.debug, requestLog: next };
-				// 立刻同步给 llm 层：下一次请求就按新等级记录
-				setRequestLogOptions(next);
-				logMsg(`[HttpServer] LLM 请求日志等级：${next.level}`);
-				sendJson(res, 200, { ok: true, level: next.level });
 				return;
 			}
 
@@ -1148,7 +1130,6 @@ export function startHttpServer(options: { channel?: string } = {}) {
 	server.listen(HTTP_PORT, () => {
 		logMsg(`[HttpServer] Agent HTTP API 开始监听 http://localhost:${HTTP_PORT}`);
 		const loaded = reloadPlugins();
-		setRequestLogOptions(getRequestLogOptionsFromSettings());
 		// 内置 mock：**每次请求现读**设置（开关/剧本改了下一轮立即生效；运行期间由路由守卫禁止切换）
 		setMockResolver(() => {
 			const mock = settings.debug?.mock;
@@ -1220,14 +1201,3 @@ function stripRequestMessages(rec: LlmRequestRecord): LlmRequestRecord {
 	return { ...rec, request: rest, response: undefined };
 }
 
-/** 从 settings 里读 requestLog 配置（带默认值兜底） */
-function getRequestLogOptionsFromSettings() {
-	const cfg = settings.debug?.requestLog;
-	return {
-		enabled: cfg?.enabled ?? true,
-		includeToolNames: cfg?.includeToolNames ?? true,
-		maxBytes: cfg?.maxBytes ?? 8 * 1024 * 1024,
-		dumpPayload: cfg?.dumpPayload ?? false,
-		level: cfg?.level === 'full' ? ('full' as const) : cfg?.level === 'input' ? ('input' as const) : ('default' as const),
-	};
-}

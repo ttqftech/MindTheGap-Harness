@@ -1,0 +1,17 @@
+/* 数字 / 文本输入框。必须是顶层类：不能复用 ModelsTab 里嵌在 .field 下的 .input，
+   否则单独引用时选择器不匹配，输入框退回浏览器默认样式（深色下黑底黑字看不到）。 */
+.input {
+	width: calc(80px + 25vw);
+	height: 30px;
+	padding: 0 9px;
+	border-radius: var(--r-md);
+	border: 1px solid var(--border-input);
+	background-color: var(--bg-input);
+	color: var(--text-primary);
+	font-family: var(--font-ui);
+	font-size: var(--fs-xs);
+	outline: none;
+	transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+	&::placeholder { color: var(--text-placeholder); }
+	&:focus { border-color: var(--accent); box-shadow: var(--ring); }
+}

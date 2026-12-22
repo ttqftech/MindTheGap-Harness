@@ -33,7 +33,7 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { execSync } from 'node:child_process';
 import type { AgentCtx, ChatConfig, ConversationMeta, DiscussionGroup, ModelRef, ServiceConversation, ServiceSettings, ToolSafety, McpServerConfig } from '../shared/agent';
-import { defaultUsers, DEFAULT_MEDIA_SETTINGS, DEFAULT_CHAT_CONFIG } from '../shared/agent';
+import { defaultUsers, DEFAULT_MEDIA_SETTINGS, DEFAULT_CHAT_CONFIG, DEFAULT_RUNTIME_PARAMS } from '../shared/agent';
 
 // #region 路径 & 文件读写
 
@@ -257,11 +257,11 @@ const defaultSettings: ServiceSettings = {
 	// 老 settings.json 没有这个键时也会走这里；用户在设置页建了账号之后就以磁盘为准。
 	users: defaultUsers(),
 	debug: {
-		requestLog: { enabled: true, includeToolNames: true, maxBytes: 8 * 1024 * 1024, dumpPayload: false, level: 'default' },
-		// 内置 mock 默认关。⚠️ 老 settings.json 里的 `debug` 只有 requestLog，而这里是**整对象覆盖**，
-		// 所以运行时 settings.debug.mock 可能是 undefined —— 读侧必须 `?.`（见 llm/model.ts、http-server.ts）
 		mock: { enabled: false, scenario: 'web' },
 	},
+	// 运行参数常量：原硬编码常量统一收这里，由 service/runtimeParams.ts 推送到各模块的 config 对象。
+	// 老 settings.json 没有这个键时由 loadSettings 的逐项补默认值机制兜底。
+	runtimeParams: { ...DEFAULT_RUNTIME_PARAMS },
 };
 
 /**
@@ -313,6 +313,18 @@ async function doLoadSettings(): Promise<void> {
 		thinkingLevels: { ...(settingsRaw.chatDefaults.thinkingLevels ?? {}) },
 		modeParams: { ...(settingsRaw.chatDefaults.modeParams ?? {}) },
 	};
+
+	// 老 settings.json 把 requestLog 放在 debug.requestLog，现迁到 runtimeParams.requestLog。
+	// 只在老字段存在、且新位置还没被显式设置过时搬迁，避免覆盖用户已经调过的新值。
+	// const legacyRequestLog = (raw.debug as Record<string, unknown> | undefined)?.requestLog as Record<string, unknown> | undefined;
+	// if (legacyRequestLog) {
+	// 	const target = settingsRaw.runtimeParams.requestLog;
+	// 	settingsRaw.runtimeParams.requestLog = {
+	// 		...target,
+	// 		...legacyRequestLog,
+	// 		level: legacyRequestLog.level === 'full' || legacyRequestLog.level === 'input' ? legacyRequestLog.level : target.level,
+	// 	};
+	// }
 
 	// 基座提示词没有任何「缺失就补默认值」的逻辑：没填就是空串（用户可以在设置页清空），
 	// 空串是合法状态。缺字段时上面那个默认值循环会补一个空串进来。

@@ -81,7 +81,16 @@ const MIME_EXT: Record<string, string> = {
 const VIDEO_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov', '.mkv', '.avi']);
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.opus', '.weba', '.wma', '.aiff', '.aif']);
 
-// 单文件上限统一放在 shared（前端抢先拦一次，这里收字节时再判一次），见 MEDIA_MAX_BYTES
+/**
+ * 单文件上限。前端抢先拦一次（用 shared 的 MEDIA_MAX_BYTES），这里收字节时再判一次。
+ * 后端这份由 service/runtimeParams.ts 推送（settings.runtimeParams.media.maxBytes），用户可在设置页调节。
+ */
+let mediaMaxBytes: Record<MediaKind, number> = { ...MEDIA_MAX_BYTES };
+
+/** 由 runtimeParams.ts 调用 */
+export function setMediaLimits(next: Record<MediaKind, number>): void {
+	mediaMaxBytes = { ...next };
+}
 
 interface MediaTarget {
 	kind: MediaKind;
@@ -428,7 +437,7 @@ export async function uploadRaw(
 		for (const stale of [rawPath, `${rawPath}.part`]) {
 			try { if (existsSync(stale)) unlinkSync(stale); } catch { /* 清不掉就覆盖写 */ }
 		}
-		const received = await receiveRawBody(stream, rawPath, MEDIA_MAX_BYTES[target.kind]);
+		const received = await receiveRawBody(stream, rawPath, mediaMaxBytes[target.kind]);
 		if (!received.ok) {
 			for (const stale of [rawPath, `${rawPath}.part`]) {
 				try { if (existsSync(stale)) unlinkSync(stale); } catch { /* 忽略 */ }

@@ -1,8 +1,5 @@
 /**
- * Agent 层共享类型定义 — MindTheGap-Harness（v2 架构）
- *
- * 三层：插件 Plugin → 模式 Mode → Agent 定义 AgentDefinition；
- * 运行时产出一棵 AgentInstance 树。
+ * 共享类型定义
  */
 
 // #region 1. 插件 / 模式 / Agent 定义（磁盘数据模型）
@@ -971,6 +968,7 @@ export interface LlmRequestRecord {
 	request?: {
 		messageCount: number;
 		toolCount: number;
+		/** 工具名清单。属于「形状」的一部分，恒记录（与 messages 同一份请求形状） */
 		toolNames?: string[];
 		systemPromptChars: number;
 		systemPromptHash?: string;
@@ -985,8 +983,8 @@ export interface LlmRequestRecord {
 		stream: boolean;
 		/**
 		 * 发给 LLM 的 messages **全文**（含拼接后的 system / 状态提示词）。
-		 * 只在 `settings.debug.requestLog.level === 'full'` 时记录 —— ctx 里的记录是节选，
-		 * 想复现「模型到底看到了什么」只能靠它。
+		 * `level` 为 `default` 时由 requestLog 在落盘前裁掉（ctx 里的记录是节选，
+		 * 想复现「模型到底看到了什么」只能靠它）。
 		 */
 		messages?: LlmMessage[];
 	};
@@ -994,7 +992,7 @@ export interface LlmRequestRecord {
 	// ---- 结果 ----
 	/**
 	 * 模型这次**回了什么**（正文 / 思考全文）。
-	 * 只在 `settings.debug.requestLog.level === 'full'` 时记录 —— 等级「仅输入」只留 messages 不留它。
+	 * 只在 `settings.runtimeParams.requestLog.level === 'full'` 时落盘（其余等级由 requestLog 裁掉）。
 	 */
 	response?: {
 		text?: string;
@@ -1012,13 +1010,12 @@ export interface LlmRequestRecord {
 	endedAt: number;
 }
 
-/** requestLog 配置（settings.debug.requestLog） */
+/** requestLog 配置（settings.runtimeParams.requestLog，随运行参数统一调节） */
 export interface RequestLogConfig {
 	enabled: boolean;
-	includeToolNames: boolean;
 	maxBytes: number;
 	dumpPayload: boolean;
-	level?: RequestLogLevel;
+	level: RequestLogLevel;
 }
 
 /**
@@ -1278,6 +1275,146 @@ export interface McpServerStatus {
 /** 思考强度参数名的默认值（OpenAI 兼容接口普遍用 reasoning_effort） */
 export const DEFAULT_THINKING_PARAM = 'reasoning_effort';
 
+// #region 10b. 运行参数常量（原硬编码常量 → 用户可调）
+
+/**
+ * 运行参数配置 —— 原先散落在各模块的硬编码常量，现在统一收进 settings.runtimeParams。
+ *
+ * 每个模块内部仍保留自己的 config 对象 + setter（对齐 requestLog.ts 的模式），
+ * 由 service/runtimeParams.ts 在「服务启动」与「PATCH /api/settings 到来」时统一从这里推送。
+ * 模块不直接 import settings，只依赖自己的 config 对象 —— 内聚性不变。
+ */
+export interface RuntimeParams {
+	/** LLM 行为：重试 / 退避 / 超时 */
+	llm: {
+		// 重试与退避（原 runner.ts 的 LLM_TRANSIENT_* / LLM_EMPTY_*）
+		transientRetries: number;
+		transientBackoffMs: number[];
+		emptyRetries: number;
+		emptyBackoffMs: number[];
+		// 超时（原 llm/model.ts 的 MTG_LLM_TIMEOUT_*）
+		idleMs: number;
+		totalMs: number;
+	};
+	/** 工具限制：文件 / 网络 / 后台任务 */
+	tools: {
+		file: FileToolLimits;
+		web: WebToolLimits;
+		background: BackgroundToolLimits;
+	};
+	/** 媒体输入的单文件字节上限（原 shared/agent.ts 的 MEDIA_MAX_BYTES） */
+	media: {
+		maxBytes: { image: number; video: number; audio: number };
+	};
+	/** 上下文压缩（原 runner.ts 的 COMPRESS_MAX_FIELD_CHARS） */
+	compress: {
+		maxFieldChars: number;
+	};
+	/** 讨论组（原 groupManager.ts 的 DEFAULT_GROUP_MAX_ROUNDS / MAX_GROUP_MAX_ROUNDS） */
+	group: {
+		maxRounds: number;
+		maxMaxRounds: number;
+	};
+	/** LLM 请求日志（原 settings.debug.requestLog，现随运行参数统一调节） */
+	requestLog: RequestLogConfig;
+}
+
+/** file_read / file_search 的限制（原 tools/file.ts 的 10 个常量） */
+export interface FileToolLimits {
+	maxFileBytes: number;			// TEXT_MAX_FILE_BYTES
+	defaultLimit: number;			// TEXT_DEFAULT_LIMIT
+	maxLimit: number;				// TEXT_MAX_LIMIT
+	maxLineChars: number;			// TEXT_MAX_LINE_CHARS
+	maxReturnChars: number;			// TEXT_MAX_RETURN_CHARS
+	defaultReturnChars: number;		// TEXT_DEFAULT_RETURN_CHARS
+	binDefaultLimit: number;		// BIN_DEFAULT_LIMIT
+	binMaxLimit: number;			// BIN_MAX_LIMIT
+	searchMaxFileBytes: number;		// SEARCH_MAX_FILE_BYTES
+	searchMaxResults: number;		// SEARCH_MAX_RESULTS
+}
+
+/** web_fetch / web_search 的限制（原 tools/web.ts / fetch.ts / engines.ts / rank.ts） */
+export interface WebToolLimits {
+	maxChars: number;				// WEB_MAX_CHARS / DEFAULT_MAX_CHARS
+	searchDefaultPages: number;		// SEARCH_DEFAULT_PAGES
+	searchMaxPages: number;			// SEARCH_MAX_PAGES
+	searchPageChars: number;		// SEARCH_PAGE_CHARS
+	searchTotalChars: number;		// SEARCH_TOTAL_CHARS
+	httpTimeoutMs: number;			// HTTP_TIMEOUT_MS
+	renderTimeoutMs: number;		// RENDER_TIMEOUT_MS
+	engineTimeoutMs: number;		// ENGINE_TIMEOUT_MS
+	maxDescChars: number;			// MAX_DESC_CHARS
+}
+
+/** 后台任务限制（原 tools/background.ts） */
+export interface BackgroundToolLimits {
+	maxOutput: number;				// MAX_OUTPUT
+	startGraceMs: number;			// START_GRACE_MS
+}
+
+/** 运行参数配置的默认值（与原硬编码常量一一对应，是唯一默认值来源） */
+export const DEFAULT_RUNTIME_PARAMS: RuntimeParams = {
+	llm: {
+		transientRetries: 2,
+		transientBackoffMs: [1500, 6000],
+		emptyRetries: 8,
+		emptyBackoffMs: [1500, 3000, 6000, 10000, 15000, 15000, 20000, 20000],
+		idleMs: 180_000,
+		totalMs: 900_000,
+	},
+	tools: {
+		file: {
+			maxFileBytes: 8 * 1000 * 1000,
+			defaultLimit: 200,
+			maxLimit: 2000,
+			maxLineChars: 500,
+			maxReturnChars: 100 * 1000,
+			defaultReturnChars: 20 * 1000,
+			binDefaultLimit: 256,
+			binMaxLimit: 4096,
+			searchMaxFileBytes: 1024 * 1024,
+			searchMaxResults: 50,
+		},
+		web: {
+			maxChars: 20000,
+			searchDefaultPages: 3,
+			searchMaxPages: 10,
+			searchPageChars: 4000,
+			searchTotalChars: 24000,
+			httpTimeoutMs: 20000,
+			renderTimeoutMs: 25000,
+			engineTimeoutMs: 9000,
+			maxDescChars: 110,
+		},
+		background: {
+			maxOutput: 200_000,
+			startGraceMs: 1000,
+		},
+	},
+	media: {
+		maxBytes: {
+			image: 20 * 1000 * 1000,
+			video: 500 * 1000 * 1000,
+			audio: 100 * 1000 * 1000,
+		},
+	},
+	compress: {
+		maxFieldChars: 40_000,
+	},
+	group: {
+		maxRounds: 8,
+		maxMaxRounds: 50,
+	},
+	requestLog: {
+		enabled: true,
+		maxBytes: 8 * 1024 * 1024,
+		dumpPayload: false,
+		level: 'default',
+	},
+};
+
+// #endregion
+
 /** 模型提供商（完整配置） */
 export interface ModelProvider {
 	id: string;
@@ -1322,7 +1459,6 @@ export interface MockSettings {
 
 /** 调试配置 */
 export interface DebugSettings {
-	requestLog: RequestLogConfig;
 	/**
 	 * 内置 mock 开关。
 	 * ⚠️ 声明为可选：老的 settings.json 里 `debug` 只有 requestLog，而 `loadSettings()` 是
@@ -1415,6 +1551,8 @@ export interface ServiceSettings {
 	/** 用户列表（见 §11）。缺字段时按「空用户名的管理员、无密码、全权限」处理 */
 	users: UserConfig[];
 	debug: DebugSettings;
+	/** 运行参数常量（原硬编码常量，用户可在设置页调节）。由 service/runtimeParams.ts 推送到各模块 */
+	runtimeParams: RuntimeParams;
 }
 
 /**
@@ -1432,6 +1570,8 @@ export interface SettingsSnapshot {
 	mcpServers: McpServerConfig[];
 	/** 内置 mock 开关 + 后端给的剧本清单（debug.mock） */
 	mock: { enabled: boolean; scenario: string; scenarios: { id: string; label: string }[] };
+	/** 运行参数常量（用户可调） */
+	runtimeParams: RuntimeParams;
 }
 
 /**
@@ -1447,6 +1587,8 @@ export interface SettingsPatch {
 	media?: MediaSettings;
 	folders?: Folder[];
 	disabledSkills?: string[];
+	/** 运行参数常量（只写请求里出现的 key） */
+	runtimeParams?: RuntimeParams;
 }
 
 // #endregion
