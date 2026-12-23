@@ -15,6 +15,7 @@ import { setLlmRetryConfig, setCompressConfig } from './runner';
 import { setLlmTimeouts } from './llm/model';
 import { setRequestLogOptions } from './llm/requestLog';
 import { setFileToolLimits } from './tools/file';
+import { setMediaToolLimits } from './tools/media';
 import { setWebToolLimits } from './tools/web';
 import { setFetchToolLimits } from './tools/web/fetch';
 import { setEngineToolLimits } from './tools/web/engines';
@@ -33,6 +34,7 @@ export function syncAllRuntimeParams(): void {
 	setCompressConfig(settings.runtimeParams.compress);
 	setFileToolLimits(settings.runtimeParams.tools.file);
 	setWebToolLimits(settings.runtimeParams.tools.web);
+	setMediaToolLimits(settings.runtimeParams.tools.media);
 	// fetch / engines / rank 都读同一份 settings.runtimeParams.tools.web，但各模块有独立的 config 对象（避免 import 成环）
 	const web = settings.runtimeParams.tools.web;
 	setFetchToolLimits({ maxChars: web.maxChars, httpTimeoutMs: web.httpTimeoutMs, renderTimeoutMs: web.renderTimeoutMs });
@@ -97,6 +99,7 @@ export function normalizeRuntimeParams(value: unknown): string | null {
 		[input.tools?.file ?? {}, out.tools.file as unknown as Record<string, number>, 'runtimeParams.tools.file'],
 		[input.tools?.web ?? {}, out.tools.web as unknown as Record<string, number>, 'runtimeParams.tools.web'],
 		[input.tools?.background ?? {}, out.tools.background as unknown as Record<string, number>, 'runtimeParams.tools.background'],
+		[input.tools?.media ?? {}, out.tools.media as unknown as Record<string, number>, 'runtimeParams.tools.media'],
 		[input.media?.maxBytes ?? {}, out.media.maxBytes as unknown as Record<string, number>, 'runtimeParams.media.maxBytes'],
 		[input.compress ?? {}, out.compress as unknown as Record<string, number>, 'runtimeParams.compress'],
 		[input.group ?? {}, out.group as unknown as Record<string, number>, 'runtimeParams.group'],
@@ -142,6 +145,7 @@ function structuredCloneRuntimeParams(src: RuntimeParams): RuntimeParams {
 			file: { ...src.tools.file },
 			web: { ...src.tools.web },
 			background: { ...src.tools.background },
+			media: { ...src.tools.media },
 		},
 		media: { maxBytes: { ...src.media.maxBytes } },
 		compress: { ...src.compress },

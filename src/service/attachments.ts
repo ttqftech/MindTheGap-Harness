@@ -36,6 +36,8 @@ const EXT_MIME: Record<string, string> = {
 	'.mov': 'video/quicktime',
 	'.mkv': 'video/x-matroska',
 	'.avi': 'video/x-msvideo',
+	'.mpg': 'video/mpeg',
+	'.mpeg': 'video/mpeg',
 	'.mp3': 'audio/mpeg',
 	'.wav': 'audio/wav',
 	'.m4a': 'audio/mp4',
@@ -62,6 +64,8 @@ const MIME_EXT: Record<string, string> = {
 	'video/quicktime': '.mov',
 	'video/x-matroska': '.mkv',
 	'video/x-msvideo': '.avi',
+	'video/mpeg': '.mpg',
+	'video/x-mpeg': '.mpg',
 	'audio/mpeg': '.mp3',
 	'audio/mp3': '.mp3',
 	'audio/wav': '.wav',
@@ -78,7 +82,7 @@ const MIME_EXT: Record<string, string> = {
 	'audio/aiff': '.aiff',
 };
 
-const VIDEO_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov', '.mkv', '.avi']);
+const VIDEO_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov', '.mkv', '.avi', '.mpg', '.mpeg']);
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.opus', '.weba', '.wma', '.aiff', '.aif']);
 
 /**

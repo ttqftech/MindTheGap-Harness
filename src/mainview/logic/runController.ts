@@ -248,7 +248,7 @@ function applyEvent(draft: OverlayCtx, event: AgentStreamEvent): void {
 			 * ⚠️ **「无则建」是正常路径，不是异常**：`tool_start` 只往 assistant 条目上挂了 `toolCalls`，overlay 里并没有对应的 `role:'tool'` 条目，所以第一次 `tool_end` 一定是「找不到」。
 			 *    （2026-09-15：早先这里写的是「找不到就抛错」，而 SSE 回调外面还有一层 try/catch 把异常吞掉，于是每条工具结果都被丢掉，工具行一直停在「执行中…」。）
 			 */
-			const data = { success: event.result.success, structured: event.result.structured, error: event.result.error };
+			const data = { success: event.result.success, structured: event.result.structured, attachments: event.result.attachments, error: event.result.error };
 			const entry = entryOf(instanceId, event.messageId, () => ({
 				id: event.messageId,
 				role: 'tool',

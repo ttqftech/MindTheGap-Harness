@@ -118,6 +118,7 @@ export interface RenderToolSub extends BlockBase {
 	status: 'running' | 'success' | 'error';
 	args: string;	// 入参 JSON 文本
 	output: string;
+	attachments?: LlmAttachmentRef[];
 	error?: string;
 	/** 这次调用创建 / 唤醒的子实例，整块嵌套渲染（delegate 是挂载点） */
 	children?: RenderAgentNode[];
@@ -614,6 +615,7 @@ function buildNode(ctx: AgentCtx, instance: AgentInstance, resolve?: CtxResolver
 				status: !resultEntry || awaitingChild ? 'running' : resultInfo?.success === false ? 'error' : 'success',
 				args: toolCall.function.arguments,
 				output: resultEntry?.content ?? '',
+				attachments: resultInfo?.attachments,
 				error: resultInfo?.error,
 				children: children && children.length > 0 ? children : undefined,
 				safetyLogId: (resultInfo?.structured as { safety?: { logId?: string } } | undefined)?.safety?.logId,

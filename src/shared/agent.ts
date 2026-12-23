@@ -586,8 +586,8 @@ export interface AskUserStructured {
 /** `kind: 'tool_result'` 的载荷：工具结果的终态信息 */
 export interface ToolResultInfo {
 	success: boolean;
-	/** 工具返回的结构化字段（如 delegate 的 `childAgentInstanceIds` / `status`，ask_user 的 `askUserStatus` / `askUserAnswer`，渲染要用） */
 	structured?: Record<string, unknown>;
+	attachments?: LlmAttachmentRef[];
 	error?: string;
 }
 
@@ -745,11 +745,10 @@ export type ToolControl =
 export interface ToolResult {
 	success: boolean;
 	content: string;
-	/** 给界面看的结构化字段（如 delegate 的 `childAgentInstanceIds` / `status`） */
 	structured?: Record<string, unknown>;
+	attachments?: LlmAttachmentRef[];
 	error?: string;
-	/** 给调度器看的处置要求（见 `ToolControl`）。不进 LLM 上下文，也不下发给界面 */
-	control?: ToolControl;
+	control?: ToolControl;	// 给调度器看的处置要求（见 `ToolControl`）。不进 LLM 上下文，也不下发给界面
 }
 
 /**
@@ -1301,6 +1300,7 @@ export interface RuntimeParams {
 		file: FileToolLimits;
 		web: WebToolLimits;
 		background: BackgroundToolLimits;
+		media: { httpTimeoutMs: number };
 	};
 	/** 媒体输入的单文件字节上限（原 shared/agent.ts 的 MEDIA_MAX_BYTES） */
 	media: {
@@ -1389,6 +1389,9 @@ export const DEFAULT_RUNTIME_PARAMS: RuntimeParams = {
 		background: {
 			maxOutput: 200_000,
 			startGraceMs: 1000,
+		},
+		media: {
+			httpTimeoutMs: 20000,	// 与 web.httpTimeoutMs 同档：read_media 抓网络图/视频，默认 20 秒
 		},
 	},
 	media: {

@@ -21,6 +21,7 @@
 	"params": {
 		"intensity": "low",
 		"visibleTools": [
+			"read_media",
 			"file_read",
 			"file_list",
 			"file_search",
@@ -75,6 +76,7 @@
 					"description": "适用于查文件、读文档、简单信息搜索等。不规划、不委托、不复盘",
 					"vars": {
 						"visibleTools": [
+							"read_media",
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
 							"use_skill",
@@ -106,6 +108,7 @@
 					"description": "适用于整理文档、批量改名、简单改动。操作完成后非强制性简单验证",
 					"vars": {
 						"visibleTools": [
+							"read_media",
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
 							"use_skill",
@@ -138,6 +141,7 @@
 					"description": "适用于多文件改动、功能重构等复杂工作。先摸清影响面，分批改。操作完成后非强制性验证",
 					"vars": {
 						"visibleTools": [
+							"read_media",
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
 							"use_skill",
@@ -174,6 +178,7 @@
 					"description": "适用于跨模块重构等复杂工作。分阶段推进，委托、讨论组等工具全开",
 					"vars": {
 						"visibleTools": [
+							"read_media",
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
 							"use_skill",
@@ -211,6 +216,7 @@
 					"description": "数值更高的“超高”，且启用反思功能，压榨模型能力",
 					"vars": {
 						"visibleTools": [
+							"read_media",
 							"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 							"shell",
 							"use_skill",

@@ -395,6 +395,48 @@ export default function RenderTreeView(props: { tree: RenderAgentNode; openState
 						</Show>
 					</>
 				</Show>
+				{/* 工具直接产出的媒体（read_media 等），随工具卡片渲染，与用户气泡同形；MCP/普通工具都显示 */}
+				<Show when={tool().attachments?.length}>
+					<div class={styles['tool-section']}>媒体</div>
+					<div class={styles['tool-media']}>
+						<For each={tool().attachments}>{(attachment) => (
+							<Switch>
+								<Match when={attachment.kind === 'image' ? attachment : null}>
+									{(img) => (
+										<a
+											class={styles['tool-image']}
+											href={getAttachmentUrl(convId(), img().file)}
+											target="_blank"
+											rel="noreferrer"
+											title={`${img().name} · ${img().mime}`}
+										>
+											<img src={getAttachmentUrl(convId(), img().file)} alt={img().name} loading="lazy" />
+											<span class={styles['tool-image-name']}>{img().name}</span>
+										</a>
+									)}
+								</Match>
+								<Match when={attachment.kind === 'video' ? attachment : null}>
+									{(video) => (
+										<div class={styles['tool-video']} title={`${video().name} · ${video().codec}`}>
+											<video src={getAttachmentUrl(convId(), video().file)} controls preload="metadata" />
+											<span class={styles['tool-video-name']}>
+												{video().name} · {video().quality} · {video().codec}
+											</span>
+										</div>
+									)}
+								</Match>
+								<Match when={attachment.kind === 'audio' ? attachment : null}>
+									{(audio) => (
+										<div class={styles['tool-audio']} title={`${audio().name} · ${audio().mime}`}>
+											<audio src={getAttachmentUrl(convId(), audio().file)} controls preload="metadata" />
+											<span class={styles['tool-audio-name']}>{audioMeta(audio())}</span>
+										</div>
+									)}
+								</Match>
+							</Switch>
+						)}</For>
+					</div>
+				</Show>
 				<Show when={!tool().args && !tool().output}>
 					<div class={styles['tool-hint']}>
 						{tool().status === 'running' ? '等待工具返回…' : '（该工具没有输出）'}

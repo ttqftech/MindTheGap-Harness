@@ -417,11 +417,21 @@ async function streamOpenAiChat(
 	function toOpenAiWireMessages(list: LlmMessage[]): Array<Record<string, unknown>> {
 		return list.map((msg) => {
 			if (msg.role === 'tool') {
-				return {
-					role: 'tool',
-					content: msg.content,
-					tool_call_id: msg.toolCallId,
-				};
+				const attachments = inputAttachments(msg, config);
+				if (attachments.length) {
+					// 工具直接产出的媒体随 tool result 给模型看。有附件时 content 拼成 parts 数组（text 清单 + image_url / video_url / audio），与用户消息同形；
+					const parts: Array<Record<string, unknown>> = [];
+					const text = withMediaManifest(msg.content, attachments);
+					if (text) parts.push({ type: 'text', text });
+					for (const attachment of attachments) {
+						if (attachment.kind === 'image') parts.push({ type: 'image_url', image_url: { url: toImageDataUrl(attachment) } });
+						else if (attachment.kind === 'video') parts.push({ type: 'video_url', video_url: { url: toVideoDataUrl(attachment) } });
+						else parts.push(audioPart(attachment, config.audioApi));
+					}
+					return { role: 'tool', content: parts, tool_call_id: msg.toolCallId };
+				}
+				// 没附件时保持纯字符串（兼容老网关，一个字节都不多）。
+				return { role: 'tool', content: msg.content, tool_call_id: msg.toolCallId };
 			}
 			if (msg.role === 'assistant') {
 				// ⚠️ 请求里只要带 tools，DeepSeek 思考模式就要求**每一条 assistant 消息都带
@@ -629,7 +639,26 @@ async function streamOpenAiResponses(
 			continue;
 		}
 		if (m.role === 'tool') {
-			inputMsgs.push({ role: 'function_call_output', call_id: m.toolCallId, output: m.content });
+			// ⭐ 方案 B：工具产出的媒体随 function_call_output 一起给模型。有附件时 output 拼成
+			//   parts 数组（input_text 清单 + input_image / video_url / audio），与用户输入同形。
+			const attachments = inputAttachments(m, config);
+			if (attachments.length) {
+				const text = withMediaManifest(m.content, attachments);
+				inputMsgs.push({
+					role: 'function_call_output',
+					call_id: m.toolCallId,
+					output: [
+						...(text ? [{ type: 'input_text', text }] : []),
+						...attachments.map((attachment) => attachment.kind === 'image'
+							? { type: 'input_image', image_url: toImageDataUrl(attachment) }
+							: attachment.kind === 'video'
+								? { type: 'video_url', video_url: { url: toVideoDataUrl(attachment) } }
+							: audioPart(attachment, config.audioApi)),
+					],
+				});
+			} else {
+				inputMsgs.push({ role: 'function_call_output', call_id: m.toolCallId, output: m.content });
+			}
 			continue;
 		}
 		// 用户消息带附件 → Responses 的 input_image 同样吃 data URL；视频沿用 video_url part，音频按模型的 audioApi
@@ -741,7 +770,17 @@ async function streamAnthropic(
 			// ⚠️ 并行工具调用的**多个 tool_result 必须装在同一个 user 消息里**，否则 400：
 			//   `tool_use ids were found without tool_result blocks immediately after: call_01_…`
 			//   （一次回复里两个 file_write 就会踩到；Anthropic 只认「紧跟 assistant 的那一条 user」）
-			const block = { type: 'tool_result', tool_use_id: m.toolCallId, content: m.content };
+			// ⭐ 方案 B：工具产出的媒体随 tool_result 一起给模型。有附件时 content 拼成
+			//   parts 数组（text 清单 + image/video/audio 的 base64 source block）。
+			const attachments = inputAttachments(m, config);
+			const manifestText = attachments.length ? withMediaManifest(m.content, attachments) : '';
+			const toolContent = attachments.length
+				? [
+					...(manifestText ? [{ type: 'text', text: manifestText }] : []),
+					...attachments.map((attachment) => ({ type: attachment.kind, source: { type: 'base64', media_type: attachment.mime, data: attachment.base64 } })),
+				]
+			: m.content;
+			const block = { type: 'tool_result', tool_use_id: m.toolCallId, content: toolContent };
 			const prev = convMsgs[convMsgs.length - 1];
 			const prevBlocks = prev?.content as Array<{ type?: string }> | undefined;
 			if (prev?.role === 'user' && Array.isArray(prevBlocks) && prevBlocks[0]?.type === 'tool_result') {

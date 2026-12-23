@@ -21,6 +21,7 @@ import './file';
 import './useSkill';
 import './shell';
 import './web';
+import './media';
 import './todoList';
 import './background';
 import './orchestration';

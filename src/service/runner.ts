@@ -2140,15 +2140,17 @@ export class AgentRunner {
 	 */
 	private writeToolResult(instance: AgentInstance, callId: string, result: ToolResult): AgentInstanceMessage {
 		const content = result.success ? result.content : `[失败] ${result.content}`;
-		const data: ToolResultInfo = { success: result.success, structured: result.structured, error: result.error };
+		const attachments = result.success ? result.attachments : undefined;
+		const data: ToolResultInfo = { success: result.success, structured: result.structured, attachments, error: result.error };
 		let entry = instance.messages.find((m) => m.role === 'tool' && m.toolCallId === callId);
 		if (entry) {
 			entry.content = content;
 			entry.kind = 'tool_result';
 			entry.data = data;
+			entry.attachments = attachments;
 			entry.updatedAt = now();
 		} else {
-			entry = { ...message({ role: 'tool', content, toolCallId: callId }), kind: 'tool_result', data };
+			entry = { ...message({ role: 'tool', content, toolCallId: callId }), kind: 'tool_result', data, attachments };
 			instance.messages.push(entry);
 		}
 		instance.lastUpdatedAt = now();
