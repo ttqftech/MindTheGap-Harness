@@ -20,6 +20,7 @@ export * from './registry';
 import './file';
 import './useSkill';
 import './shell';
+import './computerUse';
 import './web';
 import './media';
 import './todoList';

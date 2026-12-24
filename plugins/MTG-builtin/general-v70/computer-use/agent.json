@@ -1,0 +1,16 @@
+{
+	"id": "computer-use",
+	"name": "电脑操作助手",
+	"description": "专注于电脑操作的子 Agent：移动光标、点击、输入文本、截屏看画面。只看屏幕、只动键鼠，不读写文件、不联网。",
+	"promptFile": "prompt.md",
+	"ability": {
+		"tools": {
+			"allow": [
+				"cu_mouse",
+				"cu_keyboard",
+				"cu_screenshot",
+				"cu_window_list"
+			]
+		}
+	}
+}

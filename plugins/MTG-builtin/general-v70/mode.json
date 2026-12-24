@@ -52,7 +52,8 @@
 		"ctxWarnAtRemaining3": 0,
 		"reflectionCount": 0,
 		"roleAgents": [
-			"general"
+			"general",
+			"computer-use"
 		],
 		"isLow": true,
 		"isMedium": false,
@@ -163,7 +164,8 @@
 						"ctxWarnAtRemaining3": 0.1,
 						"reflectionCount": 0,
 						"roleAgents": [
-							"general"
+							"general",
+							"computer-use"
 						],
 						"isLow": false,
 						"isMedium": false,
@@ -201,7 +203,8 @@
 						"ctxWarnAtRemaining3": 0.1,
 						"reflectionCount": 0,
 						"roleAgents": [
-							"general"
+							"general",
+							"computer-use"
 						],
 						"isLow": false,
 						"isMedium": false,
@@ -239,7 +242,8 @@
 						"ctxWarnAtRemaining3": 0.1,
 						"reflectionCount": 1,
 						"roleAgents": [
-							"general"
+							"general",
+							"computer-use"
 						],
 						"isLow": false,
 						"isMedium": false,

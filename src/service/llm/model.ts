@@ -328,6 +328,10 @@ function buildHeaders(apiKey: string, extra: Record<string, string> = {}): Recor
 	return {
 		'Content-Type': 'application/json',
 		Authorization: `Bearer ${apiKey}`,
+		// ⚠️ 显式排除 brotli：cottontail 的 fetch 会自动追加 `Accept-Encoding: ...br`，
+		// 而 note3-prev-api 会照给 brotli 压缩响应，cottontail 解不开 → `BrotliDecompressionError`，所有模型调用直接挂（实测 2026-11-19）。
+		// 只要 gzip/deflate，服务端就不会用 br。
+		'Accept-Encoding': 'gzip, deflate',
 		...extra,
 	};
 }
