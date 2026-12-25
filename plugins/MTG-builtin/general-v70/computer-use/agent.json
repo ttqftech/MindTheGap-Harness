@@ -1,15 +1,16 @@
 {
 	"id": "computer-use",
 	"name": "电脑操作助手",
-	"description": "专注于电脑操作的子 Agent：移动光标、点击、输入文本、截屏看画面。只看屏幕、只动键鼠，不读写文件、不联网。",
+	"description": "直接操作电脑——移动光标、点击、输入文本",
 	"promptFile": "prompt.md",
 	"ability": {
 		"tools": {
 			"allow": [
-				"cu_mouse",
-				"cu_keyboard",
-				"cu_screenshot",
-				"cu_window_list"
+				"cu_mouse", "cu_keyboard", "cu_screenshot", "cu_window_list", "wait",
+				"read_media",
+				"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
+				"shell", "web_fetch", "web_search",
+				"compress_context"
 			]
 		}
 	}
