@@ -10,7 +10,7 @@
  * 注意：主进程运行时是 Cottontail（JSC），不是 Bun。所以必须用 node:* 系列 API，不能用 Bun.xxx。
  */
 
-import type { AgentCtx, AgentDefinition, AgentInstance, AskUserArgs, LlmTool, ModeDefinition, ToolResult, ToolSafety} from '@shared/agent';
+import type { AgentCtx, AgentDefinition, AgentInstance, AskUserArgs, LlmTool, ModeDefinition, ToolResult, ToolSafety, VideoCodec} from '@shared/agent';
 import { isReadonlySafety, normalizeSafety, reviewShellCommand } from '../safety';
 import { conversations } from '../storage';
 import { allBuiltinTools, allDynamicTools, getTool } from './registry';
@@ -50,6 +50,7 @@ export interface ToolContext {
 	mode: ModeDefinition;
 	safety: ToolSafety;
 	signal: AbortSignal;
+	modelCaps?: { supportsImage?: boolean; supportsVideo?: boolean; supportsAudio?: boolean; videoCodec?: VideoCodec };	// 当前模型的多模态能力（由 runner 从 this.model 注入）。cu_script 据此决定 screenShot 是静态截图还是录屏，以及录屏用哪种编码
 	// ---- 编排原语 ----
 	delegate: (agentId: string, task: string, title: string) => Promise<ToolResult>;
 	endTurn: (summary: string) => Promise<ToolResult>;

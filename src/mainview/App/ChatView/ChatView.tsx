@@ -949,6 +949,7 @@ export default function ChatView() {
 				supportsVideo: !!model.supportsVideo,
 				supportsAudio: !!model.supportsAudio,
 				audioApi: model.audioApi ?? 'input_audio',
+				videoCodec: model.videoCodec ?? 'h264',
 				// 只有用户显式选过档位才写参数；「默认」= 不传。参数名没填时用 reasoning_effort
 				thinking: level ? { param: model.thinking?.param || DEFAULT_THINKING_PARAM, value: level } : undefined,
 			};

@@ -1,27 +1,25 @@
-/** 内置工具 —— Computer Use（阶段 1：纯 bun:ffi 键鼠 + ffmpeg 截图，不新增 native 二进制）
+/** 内置工具 —— Computer Use（阶段 2：脚本化键鼠 + ffmpeg 截图，不新增 native 二进制）
 
  * 设计前提（2026-11-19 实测，见 docs/ComputerUse-排查报告.md + 设计文档 §7.4）：
  * - Cottontail JSC 里 bun:ffi 可用：`SetCursorPos`/`SendInput`（写入型）✅；窗口句柄查询 `WindowFromPoint`/`GetAncestor`/`GetWindowTextW` 也正常（HWND 是低地址，不截断）。
- * - bun:ffi 的 `ptr` 高地址句柄（HDC/HBITMAP）在 Cottontail 精度会损❌ → 截图不能走 bun:ffi BitBlt，复用项目**已有**的 ffmpeg gdigrab。真 bun 1.4.2 返回 BigInt 无此问题，但 Cottontail 底层是 JSC，与真 bun 无关，见 §7.4。
- * - ⭐ **前台锁可绕过**：从后台进程裸调 `SetForegroundWindow` 会被 Windows 拒绝（ret=0）；
- *   但「模拟一次 ALT 按下抬起（`keybd_event VK_MENU`）+ `SetForegroundWindow`」可骗过 Windows 的「收到用户输入」判定，成功把目标窗口切前台。真 bun 与 Cottontail 行为一致（§7.4 实测）。据此 `cu_mouse`/`cu_keyboard` 支持 `activateTitle`：点击/输入前按标题激活目标窗口。
- * - 句柄级操作（按控件/按钮点击、UIA）仍需 native helper，本阶段不覆盖。
- * - ⭐ 按显示器截图/操作（§10）：`screen` 参数 0=主屏、正数=按下标、负数=整个虚拟屏。
- *   显示器信息由 `MonitorFromPoint` 采样 + `GetMonitorInfoW` 枚举（rect + 设备名 + dwFlags 主屏标志），每块屏用 `GetDpiForMonitor` 拿缩放比；
- *   主屏强制排 index 0，其余按几何位置定序（可复现）。
- *   单屏截图按该屏 DPI 比缩放（物理→逻辑），整屏截图交给媒体档位压缩；网格只暴露 `disableGrid`。
+ * - bun:ffi 的 `ptr` 高地址句柄（HDC/HBITMAP）在 Cottontail 精度会损❌ → 截图不能走 bun:ffi BitBlt，复用项目**已有**的 ffmpeg gdigrab。
+ * - ⭐ **前台锁可绕过**：模拟一次 ALT 按下抬起（`keybd_event VK_MENU`）+ `SetForegroundWindow` 可骗过 Windows 的「收到用户输入」判定。
+ * - ⭐ **脚本化（2026-11-21 大重构）**：键鼠不再一个动作一个工具调用（模型爱逐个调用、首字符延迟 60s、调完忘记截图），
+ *   改为单一 `cu_script` 工具一次执行整段脚本，末尾强制唯一截图（缺省自动补 `screenShot` 截当前 screen），返回执行事件数 + 截图附件。
+ * - ⭐ **中文输入法**：单个 VK 按键会被输入法截获进候选窗不上屏 → `textInput`/无修饰键单字符 `keyPress` 走 KEYEVENTF_UNICODE；组合键（有修饰键保持）走 VK（输入法不拦带修饰键的组合）。
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerTool } from './registry';
 import { prepareMedia, attachmentsDir } from '../attachments';
+import { probeVideo, VIDEO_CODECS } from '../media';
 import { settings } from '../storage';
 import type { ToolContext } from './core';
-import type { LlmAttachmentRef } from '@shared/agent';
+import type { LlmAttachmentRef, LlmVideoRef, VideoCodec } from '@shared/agent';
 
 // ⭐ 模块级惰性初始化 —— 只有一个 async 入口 ensureInit()，helper 直接读 _u32/_shcore，不传参。
 let _user32: any = null;
@@ -42,14 +40,13 @@ async function ensureInit() {
 			GetCursorPos: { args: ['ptr'], returns: 'i32' },
 			SendInput: { args: ['i32', 'ptr', 'i32'], returns: 'i32' },
 			GetForegroundWindow: { args: [], returns: 'ptr' },
-			SetForegroundWindow: { args: ['ptr'], returns: 'i32' },	// 前台锁绕过（§7.4 实测两运行时一致）
+			SetForegroundWindow: { args: ['ptr'], returns: 'i32' },
 			GetDesktopWindow: { args: [], returns: 'ptr' },
 			GetWindow: { args: ['ptr', 'u32'], returns: 'ptr' },
 			GetWindowTextW: { args: ['ptr', 'ptr', 'i32'], returns: 'i32' },
 			GetWindowRect: { args: ['ptr', 'ptr'], returns: 'i32' },
 			IsWindowVisible: { args: ['ptr'], returns: 'i32' },
 			keybd_event: { args: ['u8', 'u8', 'u32', 'u32'], returns: 'i32' },
-			// 显示器枚举（§10）：MONITORINFOEXW 结构 104 字节，GetDpiForMonitor 在 shcore
 			EnumDisplayMonitors: { args: ['ptr', 'ptr', 'ptr', 'ptr'], returns: 'i32' },
 			GetMonitorInfoW: { args: ['ptr', 'ptr'], returns: 'i32' },
 			MonitorFromPoint: { args: ['i32', 'i32', 'u32'], returns: 'ptr' },
@@ -58,14 +55,10 @@ async function ensureInit() {
 		_shcore = ffi.dlopen('shcore.dll', {
 			GetDpiForMonitor: { args: ['ptr', 'i32', 'ptr', 'ptr'], returns: 'i32' },
 		});
-		// ⭐ DPI-aware V2：必须在所有坐标 API（GetSystemMetrics / gdigrab / SetCursorPos）之前设，否则 Windows 对跨屏坐标做分段非线性映射，副屏点击错位。
-		// ⚠️ cottontail 的 bun:ffi 缺陷：ptr 声明传 -4 报 "Unable to convert value to a pointer"，必须用 i64 声明。
-		// ⚠️ 延迟设置可行：Service 是非 GUI 进程、不创建顶层窗口，dlopen 之后设仍返回 1（实测）。
 		try {
 			const ret = _user32.symbols.SetProcessDpiAwarenessContext(BigInt(-4)); // PER_MONITOR_AWARE_V2
 			_dpiAware = ret === 1;
 			if (_dpiAware) {
-				// 供诊断：确认虚拟桌面口径与 gdigrab 一致
 				console.log(`[ComputerUse] DPI-aware V2 已启用：当前主屏 ${_user32.symbols.GetSystemMetrics(0)}x${_user32.symbols.GetSystemMetrics(1)}，虚拟桌面 ${_user32.symbols.GetSystemMetrics(78)}x${_user32.symbols.GetSystemMetrics(79)}`);
 			}
 		} catch {
@@ -87,7 +80,7 @@ function windowTitle(hwnd: number): string {
 	return len > 0 ? buf.toString('utf16le', 0, len * 2) : '';
 }
 
-/** 遍历桌面顶层窗口，按标题子串找窗口（大小写不敏感），返回 {hwnd,title,rect} */
+/** 遍历桌面顶层窗口，按标题子串找窗口（大小写不敏感） */
 function findWindowByTitle(keyword: string): { hwnd: number; title: string; rect: { x: number; y: number; w: number; h: number } } | null {
 	const kw = keyword.toLowerCase();
 	const desktop = ptrNum(_user32.symbols.GetDesktopWindow());
@@ -120,7 +113,8 @@ function activateWindow(hwnd: number): { ok: boolean; wasActive: boolean; fgAfte
 	const fgAfter = fgAfterCheck();
 	return { ok: ret === 1 && fgAfter === hwnd, wasActive: false, fgAfter };
 }
-/** 列出所有可见顶层窗口（供模型决定激活谁） */
+
+/** 列出所有可见顶层窗口（供查 setActiveWindow 的标题片段） */
 function listVisibleWindows(limit = 40): { title: string; hwnd: number; rect: { x: number; y: number; w: number; h: number } }[] {
 	const out: { title: string; hwnd: number; rect: { x: number; y: number; w: number; h: number } }[] = [];
 	const desktop = ptrNum(_user32.symbols.GetDesktopWindow());
@@ -145,21 +139,15 @@ function listVisibleWindows(limit = 40): { title: string; hwnd: number; rect: { 
 // #region 显示器枚举与坐标换算（§10）
 
 interface DisplayInfo {
-	index: number;            // 0=主屏，其余按枚举序
-	device: string;           // \\.\DISPLAY1 之类
-	rect: { x: number; y: number; w: number; h: number }; // 物理像素
-	dpi: number;              // 该屏 DPI（96=100%）
-	dpiRatio: number;         // dpi/96
+	index: number;
+	device: string;
+	rect: { x: number; y: number; w: number; h: number };
+	dpi: number;
+	dpiRatio: number;
 	primary: boolean;
 }
 
 let _displaysCache: DisplayInfo[] | null = null;
-/**
- * 枚举所有显示器，返回物理 rect + DPI。
- * ⚠️ 不用 EnumDisplayMonitors 回调（bun:ffi 的 callback API 在真 bun/cottontail 不一致，踩过坑），
- *    改用 MonitorFromPoint 在虚拟桌面上采样 + GetMonitorInfoW，两运行时都验证可行。
- * MONITORINFOEXW 结构 = 104 字节（不是 168）：cbSize@0 + rcMonitor@4(16) + rcWork@20(16) + dwFlags@36 + szDevice@40(64) = 4+16+16+4+64=104。
- */
 function listDisplays(): DisplayInfo[] {
 	if (_displaysCache) return _displaysCache;
 	const virtualW = _user32.symbols.GetSystemMetrics(78);
@@ -167,7 +155,6 @@ function listDisplays(): DisplayInfo[] {
 	const SIZE = 104;
 	const seen = new Set<number>();
 	const out: DisplayInfo[] = [];
-	// 采样步长 240（足够小，不会漏掉任何 >=480 的屏；大屏内部多次命中靠 hmon 去重）
 	for (let x = 0; x < virtualW; x += 240) {
 		for (let y = 0; y < virtualH; y += 240) {
 			const h = ptrNum(_user32.symbols.MonitorFromPoint(x, y, 2));
@@ -185,19 +172,10 @@ function listDisplays(): DisplayInfo[] {
 			if (_shcore?.symbols?.GetDpiForMonitor) {
 				try { _shcore.symbols.GetDpiForMonitor(h, 0, dpiBuf, dpiBufY); dpi = dpiBuf.readUInt32LE(0) || 96; } catch {}
 			}
-			out.push({
-				index: out.length, device,
-				rect: { x: l, y: t, w: Math.max(1, r - l), h: Math.max(1, b - t) },
-				dpi, dpiRatio: dpi / 96, primary: (dwFlags & 1) === 1,
-			});
+			out.push({ index: out.length, device, rect: { x: l, y: t, w: Math.max(1, r - l), h: Math.max(1, b - t) }, dpi, dpiRatio: dpi / 96, primary: (dwFlags & 1) === 1 });
 		}
 	}
-	// 主屏排到 index 0，其余按几何位置（先 x 后 y）定序 —— 不依赖采样巧合，保证可复现。
-	//   采样顺序只由 MonitorFromPoint 的扫描路径决定（x 外层 / y 内层），换 DPI 口径、换运行时都可能变；不先稳定排序的话，displays[1] 有时是主屏有时是副屏。
-	out.sort((a, b) =>
-		(b.primary ? 1 : 0) - (a.primary ? 1 : 0) || a.rect.x - b.rect.x || a.rect.y - b.rect.y,
-	);
-	// 兜底：若 dwFlags 没标出任何 primary（极少见），把面积最大的当主屏，这样 screen:0 永远指向它，screen:1 指向副屏。
+	out.sort((a, b) => (b.primary ? 1 : 0) - (a.primary ? 1 : 0) || a.rect.x - b.rect.x || a.rect.y - b.rect.y);
 	if (!out.some((d) => d.primary) && out.length) {
 		let bi = 0;
 		for (let i = 1; i < out.length; i++) {
@@ -205,26 +183,23 @@ function listDisplays(): DisplayInfo[] {
 			if (ca > ba) bi = i;
 		}
 		out[bi].primary = true;
-		out.sort((a, b) =>
-			(b.primary ? 1 : 0) - (a.primary ? 1 : 0) || a.rect.x - b.rect.x || a.rect.y - b.rect.y,
-		);
+		out.sort((a, b) => (b.primary ? 1 : 0) - (a.primary ? 1 : 0) || a.rect.x - b.rect.x || a.rect.y - b.rect.y);
 	}
 	out.forEach((d, i) => { d.index = i; });
 	_displaysCache = out;
 	return out;
 }
 
-/** 解析 screen 参数 → 选中的显示器；负数=整个虚拟屏（返回 null）。缺省/0=主屏 */
+/** 解析 screen 编号 → 显示器；负数=整个虚拟屏（返回 null）。缺省/0=主屏 */
 function resolveScreen(screen: unknown): DisplayInfo | null {
 	const displays = listDisplays();
 	const n = Number(screen ?? 0);
-	if (n < 0) return null; // 整个虚拟屏
+	if (n < 0) return null;
 	const primary = displays.find((d) => d.primary) ?? displays[0];
 	if (n === 0) return primary;
-	return displays[n] ?? primary; // 正数=按下标：主屏是 displays[0]，故 1=第2块屏 displays[1]（别用 n-1，会错取主屏）
+	return displays[n] ?? primary;
 }
 
-/** 虚拟屏整体 rect（物理像素） */
 function virtualScreenRect() {
 	return {
 		x: _user32.symbols.GetSystemMetrics(76), y: _user32.symbols.GetSystemMetrics(77),
@@ -232,11 +207,16 @@ function virtualScreenRect() {
 	};
 }
 
+/** 脚本坐标 → 物理坐标；screen=-1 时坐标已是虚拟屏物理像素 */
+function toPhysical(x: number, y: number, screen: number): { px: number; py: number } {
+	const display = resolveScreen(screen);
+	if (!display) return { px: Math.round(x), py: Math.round(y) };
+	return { px: display.rect.x + Math.round(x * display.dpiRatio), py: display.rect.y + Math.round(y * display.dpiRatio) };
+}
+
 // #endregion
 
 // x64 INPUT = 40B：type@0(4) + pad@4(4) + union@8(32)
-// MOUSEINPUT：dx@8 dy@12 mouseData@16 flags@20 time@24 pad@28 extraInfo@32
-// KEYBDINPUT：vk@8(2) scan@10(2) flags@12(4) time@16(4) pad@20 extraInfo@32
 const INPUT_SIZE = 40;
 const INPUT_MOUSE = 0;
 const INPUT_KEYBOARD = 1;
@@ -244,8 +224,10 @@ const MOUSEEVENTF_LEFTDOWN = 0x0002;
 const MOUSEEVENTF_LEFTUP = 0x0004;
 const MOUSEEVENTF_RIGHTDOWN = 0x0008;
 const MOUSEEVENTF_RIGHTUP = 0x0010;
-const MOUSEEVENTF_WHEEL = 0x0800;        // 滚轮事件标志（mouseData = 滚动量，正=上、负=下）
-const WHEEL_DELTA = 120;                // Windows 标准滚轮一格的 mouseData 单位
+const MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+const MOUSEEVENTF_MIDDLEUP = 0x0040;
+const MOUSEEVENTF_WHEEL = 0x0800;
+const WHEEL_DELTA = 120;
 const KEYEVENTF_KEYUP = 0x0002;
 const KEYEVENTF_UNICODE = 0x0004;
 
@@ -271,284 +253,65 @@ async function sendInput(inputs: Buffer[]): Promise<number> {
 	return _user32.symbols.SendInput(inputs.length, buf, INPUT_SIZE);
 }
 
-// 虚拟键表（常用）
-const VK = {
-	enter: 0x0d, tab: 0x09, escape: 0x1b, backspace: 0x08, space: 0x20,
-	left: 0x25, up: 0x26, right: 0x27, down: 0x28,
-	delete: 0x2e, home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x33,
+// 功能键名 → VK
+const VK: Record<string, number> = {
+	enter: 0x0d, return: 0x0d, tab: 0x09, escape: 0x1b, esc: 0x1b, backspace: 0x08, space: 0x20, spacebar: 0x20,
+	left: 0x25, arrowleft: 0x25, up: 0x26, arrowup: 0x26, right: 0x27, arrowright: 0x27, down: 0x28, arrowdown: 0x28,
+	delete: 0x2e, del: 0x2e, home: 0x24, end: 0x23, pageup: 0x21, pgup: 0x21, pagedown: 0x33, pgdn: 0x33,
 	f1: 0x70, f2: 0x71, f3: 0x72, f4: 0x73, f5: 0x74, f6: 0x75, f7: 0x76, f8: 0x77, f9: 0x78, f10: 0x79, f11: 0x7a, f12: 0x7b,
-} as const;
-
-// modifier → 虚拟键
-const MOD_VK: Record<string, number> = { ctrl: 0x11, control: 0x11, alt: 0x12, shift: 0x10, win: 0x5b, super: 0x5b };
-
-// #endregion
-
-// #region 鼠标键盘
-
-registerTool({
-	name: 'cu_mouse',
-	access: 'exec',
-	description:
-		'模拟鼠标：移动光标到指定坐标并点击，或滚轮滚动。',
-	parameters: {
-		type: 'object',
-		properties: {
-			x: { type: 'number', description: 'X 坐标（语义随 screen：单屏=相对该屏左上角，整屏=虚拟屏物理）' },
-			y: { type: 'number', description: 'Y 坐标（语义随 screen：单屏=相对该屏左上角，整屏=虚拟屏物理）' },
-			screen: { type: 'integer', description: '屏幕选择：0/不传=主屏，正数=显示器下标，-1=整个虚拟屏。与 cu_screenshot 一致' },
-			dx: { type: 'number', description: '相对当前光标的 X 偏移（与 x/y 二选一）' },
-			dy: { type: 'number', description: '相对当前光标的 Y 偏移（与 x/y 二选一）' },
-			button: { type: 'string', description: 'left / right / middle，默认 left。与 wheel 二选一，或一起给（先点后滚）' },
-			clicks: { type: 'integer', description: '点击次数，默认 1', minimum: 1 },
-			wheel: { type: 'number', description: '滚轮：正数向上滚、负数向下滚，单位是「格」（1 格 = 120 个 wheel 单位）。与 button 二选一，或一起给。不给 x/y/dx/dy 时就在当前位置滚' },
-			activateTitle: { type: 'string', description: '点击/滚轮前先把标题含此文字的顶层窗口切到前台；留空则作用于当前前台窗口。' },
-		},
-	},
-	async execute(args, ctx: ToolContext) {
-		try {
-			await ensureInit();
-			const display = resolveScreen(args.screen);
-			// 坐标换算：单屏 x/y 是相对该屏左上角坐标 → 物理；整屏 x/y 已是物理坐标
-			let physX = 0, physY = 0;
-			// ⭐ 滚轮是独立动作：不给 x/y/dx/dy 时就在当前位置滚，不移动光标
-			const hasWheel = args.wheel != null && Number(args.wheel) !== 0;
-			let havePos = false;
-			if (args.x != null && args.y != null) {
-				if (display) {
-					physX = display.rect.x + Math.round(Number(args.x) * display.dpiRatio);
-					physY = display.rect.y + Math.round(Number(args.y) * display.dpiRatio);
-				} else {
-					physX = Number(args.x); physY = Number(args.y);
-				}
-				havePos = true;
-			} else if (args.dx != null || args.dy != null) {
-				const cur = Buffer.alloc(16);
-				_user32.symbols.GetCursorPos(cur);
-				physX = cur.readInt32LE(0) + Number(args.dx ?? 0);
-				physY = cur.readInt32LE(4) + Number(args.dy ?? 0);
-				havePos = true;
-			}
-			if (!havePos) {
-				if (!hasWheel) return { success: false, content: '必须给 x/y、dx/dy 或 wheel', error: 'missing args' };
-				const cur = Buffer.alloc(16);
-				_user32.symbols.GetCursorPos(cur);
-				physX = cur.readInt32LE(0);
-				physY = cur.readInt32LE(4);
-			}
-			const cx = physX, cy = physY;
-
-			// ⭐ 跨窗口点击/滚轮：先把目标窗口切前台（绕过 Windows 前台锁），事件才会落到它
-			let activation: any = null;
-			if (args.activateTitle) {
-				const win = findWindowByTitle(String(args.activateTitle));
-				if (!win) return { success: false, content: `找不到标题含「${args.activateTitle}」的可见窗口`, error: 'window not found' };
-				activation = activateWindow(win.hwnd);
-				if (!activation.ok) return { success: false, content: `激活窗口「${win.title}」失败（fg=${activation.fgAfter}）`, error: 'activate failed' };
-				activation.title = win.title;
-				activation.hwnd = win.hwnd;
-			}
-
-			const hasButton = args.button != null;
-			if (!hasButton && !hasWheel) return { success: false, content: '必须给 button 或 wheel', error: 'missing action' };
-
-			const ret = _user32.symbols.SetCursorPos(cx, cy);
-			if (ret !== 1) return { success: false, content: `SetCursorPos 失败 ret=${ret}`, error: 'SetCursorPos failed' };
-
-			// ⭐ 点击和滚轮可组合（先点后滚），分别拼装成 SendInput 的事件序列
-			const inputs: Buffer[] = [];
-			const actionParts: string[] = [];
-			if (hasButton) {
-				const button = String(args.button).toLowerCase();
-				const clicks = Math.max(1, Number(args.clicks ?? 1));
-				const downFlag = button === 'right' ? MOUSEEVENTF_RIGHTDOWN : button === 'middle' ? 0 : MOUSEEVENTF_LEFTDOWN;
-				const upFlag = button === 'right' ? MOUSEEVENTF_RIGHTUP : button === 'middle' ? 0 : MOUSEEVENTF_LEFTUP;
-				for (let i = 0; i < clicks; i++) {
-					inputs.push(mouseInput(cx, cy, downFlag));
-					inputs.push(mouseInput(cx, cy, upFlag));
-				}
-				actionParts.push(`${button} 键点击 ${clicks} 次`);
-			}
-			if (hasWheel) {
-				const notches = Number(args.wheel);
-				inputs.push(mouseInput(cx, cy, MOUSEEVENTF_WHEEL, notches * WHEEL_DELTA)); // mouseData = 滚动量，正=上、负=下
-				actionParts.push(`滚轮 ${notches > 0 ? '↑' : '↓'} ${Math.abs(notches)} 格`);
-			}
-			const sent = await sendInput(inputs);
-			const activatedNote = activation ? `；已激活窗口「${activation.title}」${activation.wasActive ? '（本就前台）' : '（ALT+SFW 切前台）'}` : '';
-			const sendInputNote = sent === inputs.length ? '' : `（SendInput 注入 ${sent}/${inputs.length} 个事件）`;
-			// ⭐ 返回文本用「显示坐标」（与用户传入的 x/y 同口径），不回填物理坐标 —— 用户给的是逻辑坐标，
-			//   再报物理坐标会让模型误以为要按物理坐标换算，反而点错。
-			const rx = display ? Math.round((cx - display.rect.x) / display.dpiRatio) : cx;
-			const ry = display ? Math.round((cy - display.rect.y) / display.dpiRatio) : cy;
-			const coordLabel = display ? '相对该屏左上角的逻辑坐标' : '虚拟屏物理坐标';
-			return {
-				success: true,
-				content: `已移动光标到 (${rx},${ry}) ${coordLabel}，${actionParts.join(' + ')}${sendInputNote}${activatedNote}`,
-				structured: { method: 'bun:ffi SendInput + SetCursorPos', cursor: { x: rx, y: ry }, coordSpace: display ? 'display-logical' : 'virtual-physical', screen: display ? display.index : -1, button: hasButton ? String(args.button) : null, clicks: hasButton ? Math.max(1, Number(args.clicks ?? 1)) : null, wheel: hasWheel ? Number(args.wheel) : null, sent, fg: ptrNum(_user32.symbols.GetForegroundWindow()), activation },
-			};
-		} catch (e: any) {
-			return { success: false, content: `cu_mouse 失败：${e.message}`, error: e.message };
-		}
-	},
-});
-
-registerTool({
-	name: 'cu_keyboard',
-	access: 'exec',
-	description:
-		'模拟键盘输入。',
-		// '- `text`：直接输入一段文本（支持中文/Unicode）。\n' +
-		// '- `key` + `modifiers`：按键名 + 修饰键，如 key="enter"、key="c" modifiers=["ctrl"]（实现 Ctrl+C）。' +
-		// '  支持的 key：enter/tab/escape/backspace/space/left/right/up/down/delete/home/end/pgup/pgdown/f1-f12，或单个字符。\n' +
-		// '要点非前台窗口时给 `activateTitle`（窗口标题片段，可用 cu_window_list 查）先把它切到前台再输入。',
-	parameters: {
-		type: 'object',
-		properties: {
-			text: { type: 'string', description: '要输入的文本，支持中文/Unicode（与 key 二选一）' },
-			key: { type: 'string', description: '按键名（enter/tab/escape/backspace/space/left/right/up/down/delete/home/end/pgup/pgdown/f1-f12，或单个字符如 a/1/中）（与 text 二选一）。单个字符不受输入法影响；组合键用 modifiers' },
-			modifiers: { type: 'array', items: { type: 'string' }, description: '修饰键：ctrl/alt/shift/win' },
-			activateTitle: { type: 'string', description: '输入前先把标题含此文字的顶层窗口切到前台；留空则输入到当前前台窗口。' },
-		},
-	},
-	async execute(args, ctx: ToolContext) {
-		try {
-			await ensureInit();
-			// ⭐ 跨窗口输入：先把目标窗口切前台，输入才会落到它
-			let activation: any = null;
-			if (args.activateTitle) {
-				const win = findWindowByTitle(String(args.activateTitle));
-				if (!win) return { success: false, content: `找不到标题含「${args.activateTitle}」的可见窗口`, error: 'window not found' };
-				activation = activateWindow(win.hwnd);
-				if (!activation.ok) return { success: false, content: `激活窗口「${win.title}」失败（fg=${activation.fgAfter}）`, error: 'activate failed' };
-				activation.title = win.title;
-				activation.hwnd = win.hwnd;
-			}
-			const inputs: Buffer[] = [];
-			let mods: string[] = [];
-			if (args.text != null) {
-				for (const ch of String(args.text)) {
-					const code = ch.codePointAt(0)!;
-					inputs.push(keyInput(0, code, KEYEVENTF_UNICODE)); // down
-					inputs.push(keyInput(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)); // up
-				}
-			} else if (args.key != null) {
-				const k = String(args.key).toLowerCase();
-				mods = ((args.modifiers as string[] | undefined) ?? []).map((m) => String(m).toLowerCase());
-				// 修饰键校验：不认识的静默丢弃但还会出现在 label 里，会让显示和实际不一致
-				const modVks: number[] = [];
-				for (const m of mods) {
-					const mv = MOD_VK[m];
-					if (mv == null) return { success: false, content: `不认识的修饰键：${m}（可选：ctrl/alt/shift/win）`, error: 'unknown modifier' };
-					modVks.push(mv);
-				}
-				// ⭐ 无修饰键的「单个可打印字符」走 KEYEVENTF_UNICODE（与 text 同一路径）：
-				//   - 不受中文输入法截获（QQ拼音等会把单个 VK 按键吃进候选窗不上屏 —— 用户反馈「连按没反应」真因之一）
-				//   - 不需要操心 VK 映射（旧代码 charCodeAt 把 'a'=97 当 VK，实际 97=VK_NUMPAD1、'v'=118=VK_F7，注入的是完全错误的键）
-				if (modVks.length === 0 && [...String(args.key)].length === 1) {
-					const code = String(args.key).codePointAt(0)!;
-					inputs.push(keyInput(0, code, KEYEVENTF_UNICODE));              // down
-					inputs.push(keyInput(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)); // up
-				} else {
-					// 组合键 / 功能键名：用虚拟键码。VK_A..VK_Z = 0x41..0x5A（= 大写 ASCII），
-					// 小写字母 charCodeAt 会落到小键盘/功能键区，必须转大写。
-					let vk = typeof VK[k as keyof typeof VK] === 'number' ? VK[k as keyof typeof VK] : 0;
-					if (!vk && k.length === 1) {
-						const asc = k.charCodeAt(0);
-						vk = asc >= 0x61 && asc <= 0x7a ? asc - 0x20 : asc; // a-z → A-Z
-					}
-					if (!vk) return { success: false, content: `不认识的 key：${args.key}`, error: 'unknown key' };
-					for (const mv of modVks) inputs.push(keyInput(mv, 0, 0)); // mod down
-					inputs.push(keyInput(vk, 0, 0)); // key down
-					inputs.push(keyInput(vk, 0, KEYEVENTF_KEYUP)); // key up
-					for (const mv of [...modVks].reverse()) inputs.push(keyInput(mv, 0, KEYEVENTF_KEYUP)); // mod up
-				}
-			} else {
-				return { success: false, content: '必须给 text 或 key', error: 'missing arg' };
-			}
-			const sent = await sendInput(inputs);
-			// 组合键按习惯写「修饰键+主键」（Ctrl+V），不要写成 V+ctrl —— 否则显示和实际按下的顺序让人以为反了
-			const label = args.text != null ? `文本 "${String(args.text).slice(0, 40)}${String(args.text).length > 40 ? '…' : ''}"` : `按键 ${mods.length ? mods.join('+') + '+' + args.key : args.key}`;
-			const activatedNote = activation ? `；已激活窗口「${activation.title}」${activation.wasActive ? '（本就前台）' : '（ALT+SFW 切前台）'}` : '';
-			return {
-				success: true,
-				content: `已键盘输入：${label}（SendInput 注入 ${sent}/${inputs.length} 个事件）${activatedNote}`,
-				structured: { method: 'bun:ffi SendInput', label, sent, total: inputs.length, activation },
-			};
-		} catch (e: any) {
-			return { success: false, content: `cu_keyboard 失败：${e.message}`, error: e.message };
-		}
-	},
-});
-
-// #region 屏幕截图（ffmpeg gdigrab，复用已有 native，不新增）
-
-function ffmpegPath(): string {
-	const cands = [
-		'ffmpeg',
-		'/usr/bin/ffmpeg',
-	];
-	for (const c of cands) {
-		if (c === 'ffmpeg' || existsSync(c)) return c;
-	}
-	return 'ffmpeg';
+};
+const MOD_VK: Record<string, number> = { ctrl: 0x11, control: 0x11, alt: 0x12, shift: 0x10, win: 0x5b, super: 0x5b, cmd: 0x5b };
+const MOD_NAMES = new Set(Object.keys(MOD_VK));
+/** 单字符 → 虚拟键码（组合键/keyDown 用；a-z 要转大写 ASCII） */
+const CHAR_VK: Record<string, number> = {
+	';': 0xba, '=': 0xbb, ',': 0xbc, '-': 0xbd, '.': 0xbe, '/': 0xbf,
+	'`': 0xc0, '[': 0xdb, '\\': 0xdc, ']': 0xdd, "'": 0xde,
+};
+function keyToVk(key: string): number | null {
+	const lower = key.toLowerCase();
+	if (VK[lower] != null) return VK[lower];
+	if (MOD_VK[lower] != null) return MOD_VK[lower];
+	if ([...key].length !== 1) return null;
+	const asc = key.charCodeAt(0);
+	if (asc >= 0x61 && asc <= 0x7a) return asc - 0x20; // a-z → A-Z
+	if (CHAR_VK[key] != null) return CHAR_VK[key];
+	if ((asc >= 0x41 && asc <= 0x5a) || (asc >= 0x30 && asc <= 0x39) || asc === 0x20) return asc;
+	return asc; // 其余可打印 ASCII 原样（多数符号的 VK = ASCII）
 }
-/** 给 ffmpeg 滤镜串转义 Windows 路径：盘符冒号要 `\:`，单引号要包住整个路径 */
-function ffmpegFontPath(p: string): string {
-	return p.replace(/:/g, '\\:');
-}
+
+// #region 截图管线（抽成函数，供 cu_script 的 screenShot 指令调用）
+
+function ffmpegPath(): string { return 'ffmpeg'; }
+function ffmpegFontPath(p: string): string { return p.replace(/:/g, '\\:'); }
 
 interface GridInfo {
-	step: number;          // 标注间隔（显示坐标单位：单屏=逻辑像素，整屏=物理像素）
-	regionW: number;       // 裁剪区域物理宽（gdigrab 源）
-	regionH: number;       // 裁剪区域物理高
-	ratio: number;         // 出图像素 / 源物理像素
-	labelScale: number;    // 标注值 = (物理坐标 - 区域原点) / labelScale（单屏=dpiRatio，整屏=1）
-	labelOffsetX: number;  // 区域原点物理 X
-	labelOffsetY: number;  // 区域原点物理 Y
-	labelOriginX: number;  // ⭐ 区域左上角在**显示坐标系**下的值（单屏=相对该屏左上角的逻辑像素，整屏=虚拟屏物理像素）
-	labelOriginY: number;  //    即「0 刻度」应该标的数字；不传 region 时为 0，传了就是 region.x/y 的显示坐标值
+	step: number; regionW: number; regionH: number; ratio: number; labelScale: number;
+	labelOffsetX: number; labelOffsetY: number; labelOriginX: number; labelOriginY: number;
 }
 
-/**
- * 构建网格化滤镜：drawgrid（线）→ drawtext（顶部 X / 左侧 Y 刻度）。
- * ⭐ 标注值用「显示坐标」：单屏=相对该屏左上角的逻辑像素，整屏=虚拟屏物理像素，与 cu_mouse 在该 screen 下接受的 x/y 语义一致，模型读数字即可原样传值。
- * ⚠️ 不在这里做 scale：缩放由调用方按「单屏 DPI 比 / 整屏媒体档位」决定后传入 ratio，保证网格画在最终出图尺寸上，不会被二次压缩糊掉。
- */
 function buildGridFilter(grid: GridInfo): string {
 	const { step, regionW, regionH, ratio, labelScale, labelOriginX, labelOriginY } = grid;
 	const gridPx = Math.max(16, Math.round(step * labelScale * ratio));
 	const font = ffmpegFontPath('I:/Windows/Fonts/arial.ttf');
-	// ⭐ X 轴（竖线 + 顶部文字）一个色，Y 轴（横线 + 左侧文字）一个色 —— drawgrid 的单条 c 会同时给竖线和横线上色，
-	//   所以拆成两条：h=99999 只画竖线、w=99999 只画横线。
 	const parts: string[] = [
-		`drawgrid=w=${gridPx}:h=99999:t=1:c=#00FFFF@0.5`, // X 轴：竖线（青）
-		`drawgrid=w=99999:h=${gridPx}:t=1:c=#FFFF00@0.5`, // Y 轴：横线（黄）
+		`drawgrid=w=${gridPx}:h=99999:t=1:c=#00FFFF@0.5`, // X 轴竖线（青）
+		`drawgrid=w=99999:h=${gridPx}:t=1:c=#FFFF00@0.5`, // Y 轴横线（黄）
 	];
-	// ⭐ 刻度数字 = 区域左上角的显示坐标值 + i*step，而不是从 0 开始。
-	//   区域左上角的显示坐标 = (区域原点物理坐标 - 所选屏/虚拟桌面原点物理坐标) / labelScale：
-	//   - 单屏 = 相对该屏左上角的逻辑像素（与 cu_mouse 在该 screen 下接受的 x/y 同源）；
-	//   - 整屏 = 虚拟屏物理像素（cu_mouse 传 screen=-1 时的坐标系）。
-	//   不传 region 时区域原点就是屏/桌面原点，labelOrigin = 0，行为与旧版一致；
-	//   传了 region.x/y 后，数字从 region 的实际坐标起步（例：region.x=500 → 500/700/900…）。
 	for (let label = 0; label <= regionW / labelScale; label += step) {
-		const at = Math.round(label * labelScale * ratio); // 图上像素位置（相对区域左上角）
-		parts.push(`drawtext=fontfile='${font}':text='${labelOriginX + label}':x=${at + 0}:y=2:fontcolor=#00FFFF:fontsize=22:box=1:boxcolor=#000000@0.5`);
+		const at = Math.round(label * labelScale * ratio);
+		parts.push(`drawtext=fontfile='${font}':text='${labelOriginX + label}':x=${at}:y=2:fontcolor=#00FFFF:fontsize=22:box=1:boxcolor=#000000@0.5`);
 	}
-	// 左侧 Y 刻度
 	for (let label = 0; label <= regionH / labelScale; label += step) {
 		const at = Math.round(label * labelScale * ratio);
-		parts.push(`drawtext=fontfile='${font}':text='${labelOriginY + label}':x=2:y=${at + 0}:fontcolor=#FFFF00:fontsize=22:box=1:boxcolor=#000000@0.5`);
+		parts.push(`drawtext=fontfile='${font}':text='${labelOriginY + label}':x=2:y=${at}:fontcolor=#FFFF00:fontsize=22:box=1:boxcolor=#000000@0.5`);
 	}
 	return parts.join(',');
 }
 
-/** 抓图 + 可选缩放 + 可选网格。region 为物理像素裁剪区；targetW 为出图宽（不传=不缩放） */
 async function grabPng(region: { x: number; y: number; w: number; h: number }, targetW: number | undefined, grid?: GridInfo): Promise<Buffer> {
 	const ff = ffmpegPath();
 	const out = join(tmpdir(), `mtg_cu_shot_${randomUUID()}.png`);
 	const args = ['-y', '-f', 'gdigrab'];
-	// offset/video_size 是 gdigrab 的**输入选项**，必须放在 -i 之前，否则被忽略
 	args.push('-offset_x', String(region.x), '-offset_y', String(region.y), '-video_size', `${region.w}x${region.h}`);
 	args.push('-i', 'desktop', '-frames:v', '1', '-an');
 	const vf: string[] = [];
@@ -566,88 +329,536 @@ async function grabPng(region: { x: number; y: number; w: number; h: number }, t
 	return buf;
 }
 
+/** 计算 ShotArgs 对应的物理裁剪区 + 出图宽（截图与录屏共用同一套换算 → 分辨率一致） */
+function resolveShotGeometry(args: ShotArgs): { region: { x: number; y: number; w: number; h: number }; targetW: number | undefined; whole: boolean; labelScale: number } {
+	const display = resolveScreen(args.screen);
+	const whole = display === null;
+	const screenRect = whole ? virtualScreenRect() : display!.rect;
+	const labelScale = whole ? 1 : display!.dpiRatio;
+	let region: { x: number; y: number; w: number; h: number };
+	if (args.region) {
+		const r = args.region;
+		region = { x: screenRect.x + Math.round(Number(r.x) * labelScale), y: screenRect.y + Math.round(Number(r.y) * labelScale), w: Math.round(Number(r.w) * labelScale), h: Math.round(Number(r.h) * labelScale) };
+	} else region = { ...screenRect };
+	const targetW = whole ? undefined : Math.round(region.w / labelScale);
+	return { region, targetW, whole, labelScale };
+}
+
+/** 构建坐标网格（截图与录屏共用同一套 → 视频里的网格和数字与截图完全一致） */
+function buildGrid(args: ShotArgs, geo: ReturnType<typeof resolveShotGeometry>): GridInfo | undefined {
+	if (args.disableGrid === true) return undefined;
+	const { region, targetW, whole, labelScale } = geo;
+	const screenRect = whole ? virtualScreenRect() : resolveScreen(args.screen)!.rect;
+	const ratio = targetW && targetW > 0 ? targetW / region.w : 1;
+	const labelOriginX = whole ? region.x : Math.round((region.x - screenRect.x) / labelScale);
+	const labelOriginY = whole ? region.y : Math.round((region.y - screenRect.y) / labelScale);
+	return { step: 100, regionW: region.w, regionH: region.h, ratio, labelScale, labelOffsetX: region.x, labelOffsetY: region.y, labelOriginX, labelOriginY };
+}
+
+interface Recording {
+	/** 脚本执行完调用：等 1s → stdin 发 q 优雅停止 → 返回 mp4 字节 */
+	finish: () => Promise<{ bytes: Buffer; durationMs: number }>;
+}
+
+/** 启动 gdigrab 异步录屏：帧率固定 1 fps，分辨率与 captureScreenshot 完全一致（复用 resolveShotGeometry） */
+async function startRecording(args: ShotArgs, codec: VideoCodec): Promise<Recording> {
+	await ensureInit();
+	const geo = resolveShotGeometry(args);
+	const { region, targetW } = geo;
+	const out = join(tmpdir(), `mtg_cu_rec_${randomUUID()}.mp4`);
+	const ff = ffmpegPath();
+	const cmd = [
+		'-y', '-f', 'gdigrab', '-framerate', '1',           // ⭐ 帧率固定 1 fps
+		'-offset_x', String(region.x), '-offset_y', String(region.y), '-video_size', `${region.w}x${region.h}`,
+		'-i', 'desktop',
+	];
+	// 分辨率与截图一致：同样缩到 targetW；yuv420p 要求偶数，用 -2 而不是截图的 -1（宽度不变，高度取偶）
+	const vf: string[] = [];
+	if (targetW && targetW > 0 && targetW < region.w) vf.push(`scale=${targetW}:-2`);
+	// ⭐ 与截图同款坐标网格（青竖线/黄横线 + 顶部/左侧刻度数字），drawgrid/drawtext 是视频滤镜，逐帧生效
+	const grid = buildGrid(args, geo);
+	if (grid) vf.push(buildGridFilter(grid));
+	if (vf.length) cmd.push('-vf', vf.join(','));
+	cmd.push(...VIDEO_CODECS[codec].args, '-pix_fmt', 'yuv420p', '-an', '-loglevel', 'error', out);
+	const startedAt = Date.now();
+	const child = spawn(ff, cmd, { stdio: ['pipe', 'ignore', 'pipe'] });
+	let stderr = '';
+	child.stderr?.on('data', (d: Buffer) => { stderr += d.toString('utf8'); });
+	// 等 ffmpeg 真正起录（head 写出来）再让脚本开跑，避免漏掉开头
+	for (let i = 0; i < 40 && !existsSync(out); i++) await new Promise((r) => setTimeout(r, 50));
+	return {
+		finish: async () => {
+			await new Promise((r) => setTimeout(r, 1000)); // ⭐ 脚本执行完等 1s 再停录
+			if (child.exitCode == null) {
+				try { child.stdin?.write('q'); } catch {}
+			}
+			const exited = await new Promise<boolean>((resolve) => {
+				if (child.exitCode != null) return resolve(true);
+				const timer = setTimeout(() => { try { child.kill(); } catch {} }, 3000);
+				child.once('exit', () => { clearTimeout(timer); resolve(true); });
+				child.once('error', () => { clearTimeout(timer); resolve(false); });
+			});
+			if (!exited || !existsSync(out)) throw new Error(`录屏失败：ffmpeg 未正常退出（${stderr.slice(-300)}）`);
+			const bytes = readFileSync(out);
+			try { unlinkSync(out); } catch {}
+			return { bytes, durationMs: Date.now() - startedAt };
+		},
+	};
+}
+
+/**
+ * 把录屏 mp4 直接作为视频附件（原样传输，不转码）。
+ * ⭐ 走截图那条路：截图用 original 档保留原始分辨率；录屏的 gdigrab 产物本身已是 yuv420p 标准 mp4（编码按模型设置），
+ *   再过 prepareMedia(video) 会按 videoQuality 压成 960×406 之类，丢失分辨率。这里像音频一样原样落盘 + 直接引用。
+ */
+async function attachRecording(bytes: Buffer, ctx: ToolContext, durationMs: number, region: { w: number; h: number }, codec: VideoCodec, fps = 1) {
+	const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+	const conversationId = ctx.ctx.conversationId;
+	const dir = attachmentsDir(conversationId);
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	const file = `raw-${hash}.mp4`;
+	writeFileSync(join(dir, file), bytes);
+	const probe = await probeVideo(join(dir, file)); // 补真实宽高/时长；失败也不阻断（runner 只读 file）
+	const ref: LlmVideoRef = {
+		kind: 'video',
+		name: `screenrecord-${hash}.mp4`,
+		mime: 'video/mp4',
+		file,
+		size: bytes.length,
+		quality: 'high', // 原样未压缩；字段必填，标 high 表示最高保真
+		codec,
+		...probe,
+	};
+	return {
+		success: true as const,
+		// content: `已录屏（帧率 ${fps} fps，${probe.width ?? region.w}×${probe.height ?? region.h}，时长 ${(durationMs / 1000).toFixed(1)}s，原始分辨率未压缩）：${ref.name}`,
+		content: `已录屏（${fps} fps，${probe.width ?? region.w}×${probe.height ?? region.h}，时长 ${(durationMs / 1000).toFixed(1)}s）`,
+		attachments: [ref],
+		structured: { kind: ref.kind, name: ref.name, mime: ref.mime, file: ref.file, bytes: bytes.length, fps, codec, durationMs, width: probe.width, height: probe.height, duration: probe.duration, region, compressed: false },
+	};
+}
+
+interface ShotArgs { screen?: number; region?: { x: number; y: number; w: number; h: number }; disableGrid?: boolean }
+
+/** 截图并返回标准工具结果（附件 + structured）。screen=-1 整屏；region 用该 screen 的显示坐标 */
+async function captureScreenshot(args: ShotArgs, ctx: ToolContext) {
+	await ensureInit();
+	const display = resolveScreen(args.screen);
+	const geo = resolveShotGeometry(args);
+	const { region, targetW, whole, labelScale } = geo;
+	const grid = buildGrid(args, geo);
+	const png = await grabPng(region, targetW, grid);
+	const hash = createHash('sha256').update(png).digest('hex').slice(0, 16);
+	const conversationId = ctx.ctx.conversationId;
+	const dir = attachmentsDir(conversationId);
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, `raw-${hash}.png`), png);
+	const quality = whole ? settings.media.imageQuality : 'original';
+	const prepared = await prepareMedia(conversationId, { kind: 'image', hash, name: `screenshot-${hash}.png`, mime: 'image/png', quality });
+	if (!prepared.ok || !prepared.attachment) {
+		return { success: false as const, content: `截图处理失败：${prepared.error ?? '未知错误'}`, error: prepared.error ?? 'prepare failed' };
+	}
+	const ref = prepared.attachment as LlmAttachmentRef;
+	const coordNote = whole ? '虚拟屏物理坐标' : '相对该屏左上角的逻辑坐标';
+	// const gridCoord = grid ? `（含坐标网格，间距 ${grid.step}：X 轴青色数字 / Y 轴黄色数字 = ${coordNote}）` : '';
+	const gridCoord = grid ? `（含坐标网格：${coordNote}）` : '';
+	return {
+		success: true as const,
+		// content: `已截取${whole ? '整个虚拟屏' : `屏幕 ${display!.index}（${display!.device}，${display!.dpi}DPI）`}${args.region ? ' 区域' : ''}截图：${ref.name}${gridCoord}`,
+		content: `已截取${whole ? '整个虚拟屏' : `屏幕 ${display!.index}（${display!.device}，${display!.dpi}DPI）`}${args.region ? ' 区域' : ''}截图：${gridCoord}`,
+		attachments: [ref],
+		structured: { kind: ref.kind, name: ref.name, mime: ref.mime, file: ref.file, bytes: png.length, screen: whole ? -1 : display!.index, device: whole ? null : display!.device, dpi: whole ? null : display!.dpi, region, targetW: targetW ?? null, quality, grid: grid ? { step: grid.step, coordSpace: whole ? 'virtual-physical' : 'display-logical', labelScale, screen: whole ? -1 : display!.index } : null },
+	};
+}
+
+// #endregion
+
+// #region 脚本解析与执行引擎
+
+type Button = 'left' | 'right' | 'middle';
+
+type Cmd =
+	| { op: 'setActiveWindow'; title: string }
+	| { op: 'screen'; index: number }
+	| { op: 'mouseMove'; x: number; y: number }
+	| { op: 'mouseDown' | 'mouseUp'; button: Button }
+	| { op: 'click'; button: Button; times: number }
+	| { op: 'scroll'; notches: number }
+	| { op: 'sleep'; ms: number }
+	| { op: 'textInput'; text: string }
+	| { op: 'keyPress'; key: string; times: number }
+	| { op: 'keyDown' | 'keyUp'; key: string }
+	| { op: 'screenShot'; args: ShotArgs };
+
+class ScriptError extends Error {}
+
+/** 解析反引号字符串：`\`` → 反引号、`\\` → 反斜杠、`\n`/`\t`/`\r` → 控制字符 */
+function parseBacktick(raw: string, lineNo: number): string {
+	const t = raw.trim();
+	if (t.length < 2 || t[0] !== '`' || t[t.length - 1] !== '`') {
+		throw new ScriptError(`第 ${lineNo} 行 textInput 必须用反引号包裹：textInput \`文本\``);
+	}
+	const body = t.slice(1, -1);
+	let out = '';
+	for (let i = 0; i < body.length; i++) {
+		if (body[i] === '\\' && i + 1 < body.length) {
+			const n = body[++i];
+			out += n === '`' ? '`' : n === '\\' ? '\\' : n === 'n' ? '\n' : n === 't' ? '\t' : n === 'r' ? '\r' : '\\' + n;
+		} else out += body[i];
+	}
+	return out;
+}
+
+function nums(raw: string, count: number, lineNo: number, op: string): number[] {
+	const parts = raw.split(/[\s,]+/).filter(Boolean);
+	if (parts.length !== count) throw new ScriptError(`第 ${lineNo} 行 ${op} 需要 ${count} 个数字，收到 ${parts.length} 个：「${raw}」`);
+	const out = parts.map((p) => Number(p));
+	if (out.some((n) => !Number.isFinite(n))) throw new ScriptError(`第 ${lineNo} 行 ${op} 参数含非数字：「${raw}」`);
+	return out;
+}
+
+function parseButton(op: string, lineNo: number): Button {
+	if (op.startsWith('left')) return 'left';
+	if (op.startsWith('right')) return 'right';
+	if (op.startsWith('middle')) return 'middle';
+	throw new ScriptError(`第 ${lineNo} 行未知鼠标指令：${op}`);
+}
+
+/** 去掉行尾注释：只有引号（`、"、'）外、且前面是空白（或行首）的 # 或 // 才算注释；反引号内 \ 可转义 */
+function stripComment(line: string): string {
+	let inBacktick = false;
+	let inDouble = false;
+	let inSingle = false;
+	for (let i = 0; i < line.length; i++) {
+		const ch = line[i];
+		if (inBacktick) {
+			if (ch === '\\') { i++; continue; }
+			if (ch === '`') inBacktick = false;
+			continue;
+		}
+		if (inDouble) { if (ch === '"') inDouble = false; continue; }
+		if (inSingle) { if (ch === "'") inSingle = false; continue; }
+		if (ch === '`') { inBacktick = true; continue; }
+		if (ch === '"') { inDouble = true; continue; }
+		if (ch === "'") { inSingle = true; continue; }
+		if ((ch === '#' || (ch === '/' && line[i + 1] === '/')) && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i).trimEnd();
+	}
+	return line.trimEnd();
+}
+
+/** 解析整段脚本 → 指令数组；无 screenShot 时在末尾补 screenShot（截当前 screen）；多个 screenShot 只留最后一个（末尾） */
+function parseScript(script: string): { cmds: Cmd[]; warnings: string[] } {
+	const lines = script.split(/\r?\n/);
+	const cmds: Cmd[] = [];
+	const warnings: string[] = [];
+	// screenShot 只接区域坐标，屏幕基准沿用此前最近的 screen N（解析期跟踪，随指令一起固定下来）
+	let curScreen = 0;
+	for (let i = 0; i < lines.length; i++) {
+		// 先剥掉行尾注释（整行注释剥完就是空串），引号/反引号内的 # 和 // 保留
+		const line = stripComment(lines[i].trim());
+		if (!line) continue;
+		const m = line.match(/^([A-Za-z]+)\s*([\s\S]*)$/);
+		if (!m) throw new ScriptError(`第 ${i + 1} 行无法解析：「${line}」`);
+		const op = m[1].toLowerCase();
+		const rest = m[2].trim();
+		switch (op) {
+			case 'setactivewindow': {
+				let title = rest.trim();
+				if ((title[0] === '"' && title[title.length - 1] === '"') || (title[0] === "'" && title[title.length - 1] === "'")) title = title.slice(1, -1);
+				if (!title) throw new ScriptError(`第 ${i + 1} 行 setActiveWindow 缺少窗口标题`);
+				cmds.push({ op: 'setActiveWindow', title });
+				break;
+			}
+			case 'screen': { curScreen = nums(rest, 1, i + 1, op)[0]; cmds.push({ op: 'screen', index: curScreen }); break; }
+			case 'mousemove': { const [x, y] = nums(rest, 2, i + 1, op); cmds.push({ op: 'mouseMove', x, y }); break; }
+			case 'leftclick': case 'rightclick': case 'middleclick': {
+				const times = rest ? nums(rest, 1, i + 1, op)[0] : 1;
+				cmds.push({ op: 'click', button: parseButton(op, i + 1), times: Math.max(1, Math.floor(times)) });
+				break;
+			}
+			case 'leftdown': cmds.push({ op: 'mouseDown', button: 'left' }); break;
+			case 'leftup': cmds.push({ op: 'mouseUp', button: 'left' }); break;
+			case 'rightdown': cmds.push({ op: 'mouseDown', button: 'right' }); break;
+			case 'rightup': cmds.push({ op: 'mouseUp', button: 'right' }); break;
+			case 'middledown': cmds.push({ op: 'mouseDown', button: 'middle' }); break;
+			case 'middleup': cmds.push({ op: 'mouseUp', button: 'middle' }); break;
+			case 'mousedown': case 'mouseup': {
+				if (!rest || !['left', 'right', 'middle'].includes(rest.toLowerCase())) throw new ScriptError(`第 ${i + 1} 行 ${op} 的参数须是 left/right/middle`);
+				cmds.push({ op: op === 'mousedown' ? 'mouseDown' : 'mouseUp', button: rest.toLowerCase() as Button });
+				break;
+			}
+			case 'scroll': cmds.push({ op: 'scroll', notches: nums(rest, 1, i + 1, op)[0] }); break;
+			case 'sleep': { const ms = nums(rest, 1, i + 1, op)[0]; cmds.push({ op: 'sleep', ms: Math.max(0, Math.min(30000, ms)) }); break; }
+			case 'textinput': cmds.push({ op: 'textInput', text: parseBacktick(rest, i + 1) }); break;
+			case 'keypress': {
+				const parts = rest.split(/[\s,]+/).filter(Boolean);
+				if (!parts.length) throw new ScriptError(`第 ${i + 1} 行 keyPress 缺少键名`);
+				const times = parts.length > 1 ? Number(parts[1]) : 1;
+				if (!Number.isFinite(times) || times < 1) throw new ScriptError(`第 ${i + 1} 行 keyPress 次数无效：「${parts[1]}」`);
+				cmds.push({ op: 'keyPress', key: parts[0], times: Math.floor(times) });
+				break;
+			}
+			case 'keydown': case 'keyup': {
+				if (!rest) throw new ScriptError(`第 ${i + 1} 行 ${op} 缺少键名`);
+				cmds.push({ op: op === 'keydown' ? 'keyDown' : 'keyUp', key: rest.split(/\s+/)[0] });
+				break;
+			}
+			case 'screenshot': {
+				// 只接区域 x,y,w,h（相对当前 screen）；不写参数=截当前 screen 整屏
+				const parts = rest.split(/[\s,]+/).filter(Boolean);
+				if (!parts.length) cmds.push({ op: 'screenShot', args: { screen: curScreen } });
+				else {
+					if (parts.length !== 4) throw new ScriptError(`第 ${i + 1} 行 screenShot 只接受区域 x,y,w,h`);
+					const [x, y, w, h] = nums(rest, 4, i + 1, op);
+					if (w <= 0 || h <= 0) throw new ScriptError(`第 ${i + 1} 行 screenShot 区域宽高须为正数`);
+					cmds.push({ op: 'screenShot', args: { screen: curScreen, region: { x, y, w, h } } });
+				}
+				break;
+			}
+			default: throw new ScriptError(`第 ${i + 1} 行未知指令：${op}（可用：setActiveWindow/screen/mouseMove/leftClick/rightClick/middleClick/leftDown/leftUp/rightDown/rightUp/middleDown/middleUp/scroll/sleep/textInput/keyPress/keyDown/keyUp/screenShot）`);
+		}
+	}
+	const shots = cmds.filter((c) => c.op === 'screenShot') as Extract<Cmd, { op: 'screenShot' }>[];
+	const final: Cmd = shots.length ? { ...shots[shots.length - 1] } : { op: 'screenShot', args: { screen: curScreen } };
+	// if (!shots.length) warnings.push(`脚本未写 screenShot，已自动在末尾补 screenShot（截${curScreen < 0 ? '整个虚拟屏' : `屏幕 ${curScreen}`}）`);
+	// else {
+		const others = cmds.filter((c) => c.op !== 'screenShot');
+		cmds.length = 0;
+		cmds.push(...others, final);
+		if (shots.length > 1) warnings.push(`脚本含 ${shots.length} 个 screenShot，已只用最后一个作为最终截图并移到末尾`);
+		else if (shots[0] !== cmds[cmds.length - 1]) warnings.push('screenShot 已强制移到脚本末尾执行');
+	// }
+	if (!shots.length) cmds.push(final);
+	return { cmds, warnings };
+}
+
+interface StepLog { op: string; detail: string; events: number; ok: boolean; note?: string }
+
+/** 执行脚本；返回累计事件数、每步明细、最终截图。截图在末尾统一执行一次。 */
+async function executeScript(script: string, ctx: ToolContext, modelCaps?: { supportsVideo?: boolean; videoCodec?: VideoCodec }) {
+	const { cmds, warnings } = parseScript(script);
+	await ensureInit();
+	// ⭐ 模型支持视频输入 → 唯一的 screenShot 改成录屏：脚本开始前起录、执行完等 1s 停录
+	const shotCmd = cmds.find((c) => c.op === 'screenShot') as Extract<Cmd, { op: 'screenShot' }> | undefined;
+	const wantRecord = !!modelCaps?.supportsVideo && !!shotCmd;
+	// 编码器跟随模型设置（设置页 → 模型 → 视频编码），没配就按 h264
+	const codec: VideoCodec = modelCaps?.videoCodec ?? 'h264';
+	let recording: Recording | null = null;
+	if (wantRecord && shotCmd) {
+		recording = await startRecording(shotCmd.args, codec);
+		// warnings.push('当前模型支持视频输入：screenShot 已改为录屏（帧率 1 fps，脚本执行完等 1s 结束）');
+		warnings.push('已将截图映射为录屏以提高识别效果（1 fps）');
+	}
+	let currentScreen = 0;
+	let eventsSent = 0;
+	let activated: any = null;
+	const held = new Set<string>();
+	const steps: StepLog[] = [];
+	let shotArgs: ShotArgs = {};
+	const push = (inputs: Buffer[]) => { const n = inputs.length; eventsSent += n; return sendInput(inputs); };
+
+	for (let i = 0; i < cmds.length; i++) {
+		const c = cmds[i];
+		try {
+			switch (c.op) {
+				case 'setActiveWindow': {
+					const win = findWindowByTitle(c.title);
+					if (!win) throw new ScriptError(`找不到标题含「${c.title}」的可见窗口`);
+					const act = activateWindow(win.hwnd);
+					if (!act.ok) throw new ScriptError(`激活窗口「${win.title}」失败（fg=${act.fgAfter}）`);
+					activated = { ...act, title: win.title, hwnd: win.hwnd };
+					steps.push({ op: 'setActiveWindow', detail: `激活「${win.title}」${act.wasActive ? '（本就前台）' : '（ALT+SFW 切前台）'}`, events: 0, ok: true });
+					break;
+				}
+				case 'screen': {
+					currentScreen = c.index;
+					const d = resolveScreen(currentScreen);
+					steps.push({ op: 'screen', detail: currentScreen < 0 ? '切到整个虚拟屏（坐标为物理像素）' : `切到屏幕 ${d ? d.index : currentScreen}（${d?.device ?? '?'}）`, events: 0, ok: true });
+					break;
+				}
+				case 'mouseMove': {
+					const { px, py } = toPhysical(c.x, c.y, currentScreen);
+					const ret = _user32.symbols.SetCursorPos(px, py);
+					if (ret !== 1) throw new ScriptError(`SetCursorPos 失败 ret=${ret}`);
+					steps.push({ op: 'mouseMove', detail: `(${c.x},${c.y}) → 物理 (${px},${py})，只移动不点击`, events: 0, ok: true });
+					break;
+				}
+				case 'mouseDown': case 'mouseUp': {
+					const down = c.op === 'mouseDown';
+					const flag = c.button === 'right' ? (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP)
+						: c.button === 'middle' ? (down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP)
+						: (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP);
+					await push([mouseInput(0, 0, flag)]);
+					held.add(`${c.button}Button`);
+					if (!down) held.delete(`${c.button}Button`);
+					steps.push({ op: c.op, detail: `${c.button} ${down ? '按下（保持）' : '松开'}`, events: 1, ok: true });
+					break;
+				}
+				case 'click': {
+					const downFlag = c.button === 'right' ? MOUSEEVENTF_RIGHTDOWN : c.button === 'middle' ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_LEFTDOWN;
+					const upFlag = c.button === 'right' ? MOUSEEVENTF_RIGHTUP : c.button === 'middle' ? MOUSEEVENTF_MIDDLEUP : MOUSEEVENTF_LEFTUP;
+					const ins: Buffer[] = [];
+					for (let k = 0; k < c.times; k++) { ins.push(mouseInput(0, 0, downFlag)); ins.push(mouseInput(0, 0, upFlag)); }
+					await push(ins);
+					steps.push({ op: 'click', detail: `${c.button} 点击 ${c.times} 次`, events: ins.length, ok: true });
+					break;
+				}
+				case 'scroll': {
+					await push([mouseInput(0, 0, MOUSEEVENTF_WHEEL, c.notches * WHEEL_DELTA)]);
+					steps.push({ op: 'scroll', detail: `滚轮 ${c.notches > 0 ? '↑' : '↓'} ${Math.abs(c.notches)} 格`, events: 1, ok: true });
+					break;
+				}
+				case 'sleep': {
+					await new Promise((r) => setTimeout(r, c.ms));
+					steps.push({ op: 'sleep', detail: `等待 ${c.ms} 毫秒`, events: 0, ok: true });
+					break;
+				}
+				case 'textInput': {
+					const ins: Buffer[] = [];
+					for (const ch of c.text) { const code = ch.codePointAt(0)!; ins.push(keyInput(0, code, KEYEVENTF_UNICODE)); ins.push(keyInput(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)); }
+					await push(ins);
+					steps.push({ op: 'textInput', detail: `输入文本 ${JSON.stringify(c.text.slice(0, 40))}${c.text.length > 40 ? '…' : ''}（Unicode，绕过输入法）`, events: ins.length, ok: true });
+					break;
+				}
+				case 'keyDown': case 'keyUp': {
+					const vk = keyToVk(c.key);
+					if (vk == null) throw new ScriptError(`不认识的键：${c.key}`);
+					const down = c.op === 'keyDown';
+					await push([keyInput(vk, 0, down ? 0 : KEYEVENTF_KEYUP)]);
+					if (MOD_NAMES.has(c.key.toLowerCase())) { if (down) held.add(c.key.toLowerCase()); else held.delete(c.key.toLowerCase()); }
+					steps.push({ op: c.op, detail: `${c.key} ${down ? '按住（保持）' : '松开'}（VK=0x${vk.toString(16)}）`, events: 1, ok: true });
+					break;
+				}
+				case 'keyPress': {
+					const vk = keyToVk(c.key);
+					if (vk == null) throw new ScriptError(`不认识的键：${c.key}`);
+					const hasMod = [...held].some((k) => MOD_NAMES.has(k));
+					const ins: Buffer[] = [];
+					if (hasMod || [...c.key].length !== 1 || !/[\x20-\x7e]/.test(c.key)) {
+						// 组合键 / 功能键 / 非 ASCII 单字符：走 VK（输入法不拦带修饰键组合）
+						for (let k = 0; k < c.times; k++) { ins.push(keyInput(vk, 0, 0)); ins.push(keyInput(vk, 0, KEYEVENTF_KEYUP)); }
+					} else {
+						// 无修饰键的可打印单字符：走 Unicode（避免输入法截获）
+						const code = c.key.codePointAt(0)!;
+						for (let k = 0; k < c.times; k++) { ins.push(keyInput(0, code, KEYEVENTF_UNICODE)); ins.push(keyInput(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)); }
+					}
+					await push(ins);
+					steps.push({ op: 'keyPress', detail: `${c.key}${c.times > 1 ? ` × ${c.times}` : ''}${hasMod ? '（组合键，VK）' : ''}`, events: ins.length, ok: true });
+					break;
+				}
+				case 'screenShot': {
+					shotArgs = c.args; // 末尾统一执行
+					const base = (c.args.screen ?? 0) < 0 ? '整个虚拟屏' : `屏幕 ${c.args.screen ?? 0}`;
+					steps.push({ op: 'screenShot', detail: c.args.region ? `${base} 区域 (${c.args.region.x},${c.args.region.y},${c.args.region.w},${c.args.region.h})` : `${base} 整屏`, events: 0, ok: true });
+					break;
+				}
+			}
+		} catch (e: any) {
+			steps.push({ op: c.op, detail: '', events: 0, ok: false, note: e.message });
+			throw new ScriptError(`第 ${i + 1} 行 ${c.op} 失败：${e.message}`);
+		}
+	}
+
+	let shot: any;
+	try {
+		if (recording) {
+			const { bytes, durationMs } = await recording.finish();
+			const geo = resolveShotGeometry(shotArgs);
+			// 报实际录屏分辨率（缩放后），不是物理 region —— 与截图出图尺寸一致
+			const outW = geo.targetW && geo.targetW > 0 ? geo.targetW : geo.region.w;
+			const outH = geo.targetW && geo.targetW > 0 ? Math.round(geo.region.h * geo.targetW / geo.region.w / 2) * 2 : geo.region.h;
+			shot = await attachRecording(bytes, ctx, durationMs, { w: outW, h: outH }, codec);
+		} else {
+			shot = await captureScreenshot(shotArgs, ctx);
+		}
+	} catch (e: any) { shot = { success: false, content: `${recording ? '录屏' : '截图'}失败：${e.message}`, error: e.message }; }
+	return { cmds, steps, eventsSent, activated, shot, warnings, recorded: !!recording };
+}
+
+// #endregion
+
+// #region 工具注册
+
 registerTool({
-	name: 'cu_screenshot',
-	access: 'read',
-	description:
-		'截取屏幕截图（附带坐标网格）。',
-		// '{screen?(屏幕选择：不传或 0=主屏，正数=按显示器下标(1=第2块屏)，-1=整个虚拟屏), ' +
-		// 'region?{x,y,w,h}(可选裁剪区域，坐标系与所选 screen 的网格一致), disableGrid?(默认 false，即默认叠加坐标网格)}。' +
-		// '⭐ 默认叠加坐标网格：图上青色线 + 顶部/左侧黄色数字，数字就是该 screen 下可直接传给 cu_mouse 的 x/y 坐标，不用算缩放。' +
-		// '单屏按该屏 DPI 比出图（如 5120 宽@200%→2560），整屏按媒体图片压缩档位。',
+	name: 'cu_script',
+	access: 'exec',
+	description: [
+		'示例：',
+		'```',
+		'screen 0                     # 切换后续坐标基准为主屏',
+		'setActiveWindow "notepad"    # 把标题含 notepad 的窗口切前台（标题用 cu_window_list 查）',
+		'mouseMove 100,100            # 移动光标',
+		'leftClick 1                  # 左键点 1 次（rightClick / middleClick 同理）',
+		'sleep 300                    # 等 300 毫秒',
+		'textInput `Hello \\`world\\``  # 输入文字：反引号包裹，内部反引号写 \\`、反斜杠写 \\\\',
+		'keyPress Enter               # 按键一次；keyPress V,3 = 连按 3 次',
+		'keyDown Ctrl                 # 按住 Ctrl',
+		'keyPress A                   # 此时是 Ctrl+A（组合键）',
+		'keyUp Ctrl                   # 松开 Ctrl',
+		'scroll -5                    # 滚轮：正数上滚、负数下滚',
+		'screenShot 0,0,800,600       # 截当前 screen 屏幕的区域；不写参数=整屏（可省略整行，工具会自动补）',
+		'```',
+		'',
+		'| 指令 | 说明 |',
+		'|---|---|',
+		'| `setActiveWindow "标题片段"` | 把标题含此片段的窗口切到前台。操作别的窗口前必须先做，否则事件落到前台窗口 |',
+		'| `screen N` | 切换后续坐标基准：0=主屏、1=第2块屏、-1=整个虚拟屏（默认 0） |',
+		'| `mouseMove x,y` | 只移动光标，不点击 |',
+		'| `leftClick [n]` / `rightClick [n]` / `middleClick [n]` | 在当前光标处点击，默认 1 次 |',
+		'| `leftDown` / `leftUp` / `rightDown` / `rightUp` / `middleDown` / `middleUp` | 按下/松开按键。用于拖拽：`mouseMove`→`leftDown`→`mouseMove`→`leftUp` |',
+		'| `scroll 格数` | 正数上滚、负数下滚 |',
+		'| `sleep 毫秒` | - |',
+		'| `textInput \\`文本\\`` | 输入文字（中文/符号都行）。内部反引号写成 `\\``、反斜杠写成 `\\\\`。输入文字一律用它 |',
+		'| `keyPress 键名[,次数]` | 按一次/多次：Enter、A、V,3、方向键等 |',
+		'| `keyDown 键名` / `keyUp 键名` | 按住/松开：Ctrl/Shift/Alt/Win，用于组合键或「只按住不放」 |',
+		'| `screenShot [x,y,w,h]` | 截当前 screen 指定的屏幕（屏幕由 screen N 决定，坐标同鼠标指令）；不写参数=整屏 |',
+		'',
+		'键名：`ctrl`/`shift`/`alt`/`win`、`enter`/`tab`/`escape`/`backspace`/`space`/`left`/`up`/`right`/`down`/`delete`/`home`/`end`/`pageup`/`pagedown`、`f1`~`f12`、任意单个字符。',
+	].join('\n'),
 	parameters: {
 		type: 'object',
 		properties: {
-			screen: { type: 'integer', description: '屏幕选择：0/不传=主屏，正数=显示器下标（1=第2块屏），-1=整个虚拟屏' },
-			region: { type: 'object', description: '裁剪区域 {x,y,w,h}，坐标系与所选 screen 的网格数字一致', properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' } } },
-			disableGrid: { type: 'boolean', description: '设为 true 以去除坐标网格' },
+			script: { type: 'string', description: '要执行的键鼠脚本，每行一条指令' },
 		},
+		required: ['script'],
 	},
 	async execute(args, ctx: ToolContext) {
 		try {
-			await ensureInit();
-			const display = resolveScreen(args.screen);
-			const whole = display === null;
-			// 抓取区域的物理 rect：单屏=该屏 rect，整屏=虚拟桌面 rect
-			const screenRect = whole ? virtualScreenRect() : display!.rect;
-			const labelScale = whole ? 1 : display!.dpiRatio; // 单屏标注=逻辑像素(物理/dpiRatio)，整屏=物理像素
-			// region 以「显示坐标」给出 → 换算回物理裁剪区
-			let region: { x: number; y: number; w: number; h: number };
-			if (args.region) {
-				const r = args.region as { x: number; y: number; w: number; h: number };
-				region = { x: screenRect.x + Math.round(Number(r.x) * labelScale), y: screenRect.y + Math.round(Number(r.y) * labelScale), w: Math.round(Number(r.w) * labelScale), h: Math.round(Number(r.h) * labelScale) };
-			} else {
-				region = { ...screenRect };
-			}
-			// 单屏：按 DPI 比缩放到逻辑尺寸（不再套媒体压缩）；整屏：不预设尺寸，交给媒体档位
-			const targetW = whole ? undefined : Math.round(region.w / labelScale);
-			const wantGrid = args.disableGrid !== true;
-			let grid: GridInfo | undefined;
-			if (wantGrid) {
-				const ratio = targetW && targetW > 0 ? targetW / region.w : 1;
-				// ⭐ 区域左上角的「显示坐标」值 = 0 刻度应该标的数字：
-				//   - 单屏 = 相对该屏左上角的逻辑像素 → (region.x - screenRect.x) / labelScale（= 用户传的 region.x/y）
-				//   - 整屏 = 虚拟屏物理像素（绝对值）→ region.x / 1
-				// 不传 region 时 region 就是 screenRect，单屏下 origin=0，与旧行为一致。
-				const labelOriginX = whole ? region.x : Math.round((region.x - screenRect.x) / labelScale);
-				const labelOriginY = whole ? region.y : Math.round((region.y - screenRect.y) / labelScale);
-				grid = { step: 100, regionW: region.w, regionH: region.h, ratio, labelScale, labelOffsetX: region.x, labelOffsetY: region.y, labelOriginX, labelOriginY };
-			}
-			const png = await grabPng(region, targetW, grid);
-			const hash = createHash('sha256').update(png).digest('hex').slice(0, 16);
-			const conversationId = ctx.ctx.conversationId;
-			const dir = attachmentsDir(conversationId);
-			if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-			writeFileSync(join(dir, `raw-${hash}.png`), png);
-			// 整屏按媒体档位压缩；单屏已按 DPI 缩小，传 original 避免二次压缩（网格已画好，不会再糊）
-			const quality = whole ? settings.media.imageQuality : 'original';
-			const prepared = await prepareMedia(conversationId, { kind: 'image', hash, name: `screenshot-${hash}.png`, mime: 'image/png', quality });
-			if (!prepared.ok || !prepared.attachment) {
-				return { success: false, content: `截图处理失败：${prepared.error ?? '未知错误'}`, error: prepared.error ?? 'prepare failed' };
-			}
-			const ref = prepared.attachment as LlmAttachmentRef;
-			const coordNote = whole ? '虚拟屏物理坐标' : `相对该屏左上角的逻辑坐标`;
-			const gridCoord = grid ? `（含坐标网格，间距 ${grid.step}：X 轴青色数字 / Y 轴黄色数字 = ${coordNote}）` : '';
+			const script = String(args.script ?? '').trim();
+			if (!script) return { success: false, content: 'script 不能为空', error: 'empty script' };
+			const r = await executeScript(script, ctx, ctx.modelCaps);
+			const ok = r.shot?.success !== false;
+			const failSteps = r.steps.filter((s) => !s.ok);
+			const lines = [
+				`脚本执行完成：${r.steps.filter((s) => s.ok).length}/${r.steps.length} 条指令成功，注入 ${r.eventsSent} 个输入事件`,
+				r.activated ? `已激活窗口「${r.activated.title}」` : '',
+				r.warnings.length ? `提示：${r.warnings.join('；')}` : '',
+				r.shot?.content ?? '',
+			].filter(Boolean);
 			return {
-				success: true,
-				content: `已截取${whole ? '整个虚拟屏' : `屏幕 ${display!.index}（${display!.device}，${display!.dpi}DPI）`}截图：${ref.name}${gridCoord}`,
-				attachments: [ref],
-				structured: { kind: ref.kind, name: ref.name, mime: ref.mime, file: ref.file, bytes: png.length, screen: whole ? -1 : display!.index, device: whole ? null : display!.device, dpi: whole ? null : display!.dpi, region, targetW: targetW ?? null, quality, grid: grid ? { step: grid.step, coordSpace: whole ? 'virtual-physical' : 'display-logical', labelScale, screen: whole ? -1 : display!.index } : null },
+				success: ok && failSteps.length === 0,
+				content: lines.join('\n'),
+				attachments: r.shot?.attachments ?? [],
+				structured: {
+					mode: r.recorded ? 'script-record' : 'script', commands: r.cmds.length, eventsSent: r.eventsSent,
+					steps: r.steps.map((s) => ({ op: s.op, detail: s.detail, events: s.events, ok: s.ok, ...(s.note ? { note: s.note } : {}) })),
+					activatedWindow: r.activated, warnings: r.warnings,
+					screenshot: r.shot?.structured ?? null,
+				},
+				error: ok && failSteps.length === 0 ? undefined : (r.shot?.error ?? failSteps.map((s) => s.note).join('; ')),
 			};
 		} catch (e: any) {
-			return { success: false, content: `cu_screenshot 失败：${e.message}`, error: e.message };
+			return { success: false, content: `cu_script 失败：${e.message}`, error: e.message };
 		}
 	},
 });
-
-// #region 列出窗口
 
 registerTool({
 	name: 'cu_window_list',
 	access: 'read',
 	description:
-		'列出当前所有可见顶层窗口的标题、句柄和屏幕位置 {x,y,w,h}（物理屏幕坐标，DPI-aware），用于确定 cu_mouse/cu_keyboard 的 activateTitle 该填什么，' +
-		'以及点击坐标该取哪里。返回窗口数组（按 z-order，靠前的在上层）；标题为空的窗口已过滤。覆盖含副屏的整个虚拟桌面。',
+		'列出当前所有可见顶层窗口的标题、句柄和屏幕位置 {x,y,w,h}（物理屏幕坐标，DPI-aware），用于确定 cu_script 的 setActiveWindow 该填什么标题片段、以及点击坐标该取哪里。' +
+		'返回窗口数组（按 z-order，靠前的在上层）；标题为空的窗口已过滤。覆盖含副屏的整个虚拟桌面。',
 	parameters: { type: 'object', properties: {} },
 	async execute() {
 		try {
@@ -664,12 +875,29 @@ registerTool({
 	},
 });
 
-// #region 等待
+// 保留独立截图工具（只读、查看屏幕用；cu_script 内用 screenShot 指令，两者共用 captureScreenshot 管线）
+registerTool({
+	name: 'cu_screenshot',
+	access: 'read',
+	description: '截取屏幕截图（附带坐标网格）。screen：0/不传=主屏，正数=显示器下标，-1=整个虚拟屏；region 可选裁剪区 {x,y,w,h}（坐标系与所选 screen 的网格数字一致）；disableGrid=true 去网格。',
+	parameters: {
+		type: 'object',
+		properties: {
+			screen: { type: 'integer', description: '屏幕选择：0/不传=主屏，正数=显示器下标（1=第2块屏），-1=整个虚拟屏' },
+			region: { type: 'object', description: '裁剪区域 {x,y,w,h}，坐标系与所选 screen 的网格数字一致', properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' } } },
+			disableGrid: { type: 'boolean', description: '设为 true 以去除坐标网格' },
+		},
+	},
+	async execute(args, ctx: ToolContext) {
+		try { return await captureScreenshot(args as ShotArgs, ctx); }
+		catch (e: any) { return { success: false, content: `cu_screenshot 失败：${e.message}`, error: e.message }; }
+	},
+});
 
 registerTool({
 	name: 'wait',
 	access: 'read',
-	description: '等待指定秒数',
+	description: '等待指定秒数（用于操作之间手动留时间；cu_script 内部请用 sleep 毫秒指令）。',
 	parameters: {
 		type: 'object',
 		properties: {
@@ -682,7 +910,7 @@ registerTool({
 			await new Promise((r) => setTimeout(r, seconds * 1000));
 			return { success: true, content: `已等待 ${seconds} 秒`, structured: { waitedSeconds: seconds } };
 		} catch (e: any) {
-			return { success: false, content: `cu_wait 失败：${e.message}`, error: e.message };
+			return { success: false, content: `wait 失败：${e.message}`, error: e.message };
 		}
 	},
 });

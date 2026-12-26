@@ -233,6 +233,7 @@ function modelForConversation(conversationId: string): ModelConfig | null {
 		supportsVideo: !!model.supportsVideo,
 		supportsAudio: !!model.supportsAudio,
 		audioApi: model.audioApi ?? 'input_audio',
+		videoCodec: model.videoCodec ?? 'h264',
 		thinking: level ? { param: model.thinking?.param || DEFAULT_THINKING_PARAM, value: level } : undefined,
 	};
 }

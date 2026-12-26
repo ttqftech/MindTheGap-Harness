@@ -1362,6 +1362,7 @@ export class AgentRunner {
 				mode: this.mode,
 				safety: this.safety,
 				signal: this.abortController.signal,
+				modelCaps: { supportsImage: this.model?.supportsImage, supportsVideo: this.model?.supportsVideo, supportsAudio: this.model?.supportsAudio, videoCodec: this.model?.videoCodec },
 				delegate: async (agentId, task, title) => this.primitiveDelegate(instance, call.id, agentId, task, title, call.name),
 				endTurn: async (summary) => ({
 					success: true,

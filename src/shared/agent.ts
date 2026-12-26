@@ -840,6 +840,7 @@ export interface ModelConfig {
 	supportsVideo?: boolean;
 	supportsAudio?: boolean;
 	audioApi?: AudioApi;	// 音频内容块形状（supportsAudio 时生效），缺省 input_audio
+	videoCodec?: VideoCodec;	// 视频编码（supportsVideo 时生效），缺省 h264；cu_script 录屏也按它选编码器
 	fullUrl?: boolean;	// 勾选「完整 URL」：baseUrl 即完整端点，请求时不再补 /v1 与接口路径
 	/**
 	 * 本次请求要写的思考强度：`param` 是模型设置里的参数名（支持 `a.b` 嵌套路径），

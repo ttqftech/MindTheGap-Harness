@@ -6,7 +6,7 @@
 	"ability": {
 		"tools": {
 			"allow": [
-				"cu_mouse", "cu_keyboard", "cu_screenshot", "cu_window_list", "wait",
+				"cu_script", "cu_window_list", "cu_screenshot", "wait",
 				"read_media",
 				"file_read", "file_list", "file_search", "file_write", "file_append", "file_edit", "file_delete", "file_rename",
 				"shell", "web_fetch", "web_search",
