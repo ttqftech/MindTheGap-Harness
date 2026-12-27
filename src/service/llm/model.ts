@@ -346,7 +346,7 @@ function buildHeaders(apiKey: string, extra: Record<string, string> = {}): Recor
  *    （DeepSeek 等兼容 OpenAI 的端点要求 `/v1` 前缀）
  * 4. 去掉 endpoint 开头多余斜杠，保证最终拼接结果唯一
  */
-function genStreamUrl(config: ModelConfig, endpoint: string): string {
+export function genStreamUrl(config: ModelConfig, endpoint: string): string {
 	let u = config.baseUrl.replace(/\/+$/, '');
 	if (config.fullUrl) return u;
 	if (!u.includes('/v1') && !u.includes('/v1/')) {

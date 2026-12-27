@@ -13,7 +13,7 @@
 import { createStore, produce } from 'solid-js/store';
 import { localSettings, isElectrobunEnv } from '@mainview/bridges/localBridge';
 import * as agentBridge from '@mainview/bridges/agentBridge';
-import type { AgentCtx, RuntimeParams, ChatConfig, ConversationMeta, ConversationRunStatus, DiscussionGroup, GroupConfigPatch, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, SkillCatalog, VideoQuality } from '@shared/agent';
+import type { AgentCtx, RuntimeParams, ChatConfig, ConversationMeta, ConversationRunStatus, DiscussionGroup, GroupConfigPatch, ImageQuality, MediaSettings, ModelProvider, ModelProviderModel, ModelRef, DiscoveredModel, ModeSummary, Folder, McpServerConfig, McpServerStatus, ParamValue, Permission, SettingsPatch, SkillCatalog, VideoQuality } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DEFAULT_RUNTIME_PARAMS } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { createEmptyOverlay, mergeOverlayCtx, type OverlayCtx } from '@mainview/logic/projection';
@@ -1049,6 +1049,62 @@ export const actions = {
 		scheduleSaveBackend();
 		return p.id;
 	},
+	/**
+	 * 从「从 API 拉取」的结果批量写入某个提供商的模型目录（勾选后的子集）。
+	 * 按模型 id 去重：已存在的就原地补齐能力字段，不重复添加、不覆盖用户手改的名字。
+	 */
+	addDiscoveredModels(providerId: string, models: DiscoveredModel[]): number {
+		let added = 0;
+		setState(
+			'providers',
+			produce((list) => {
+				const provider = list.find((p) => p.id === providerId);
+				if (!provider) return;
+				for (const discovered of models) {
+					const existing = provider.models.find((m) => m.id === discovered.id);
+					if (existing) {
+						// 只补空字段，不动用户填过的显示名 / 模式 / 参数
+						if (!existing.displayName) existing.displayName = discovered.displayName;
+						if (!existing.contextWindow && discovered.contextWindow) existing.contextWindow = { ...discovered.contextWindow };
+						if (existing.supportsImage === undefined) existing.supportsImage = discovered.supportsImage;
+						if (existing.supportsVideo === undefined) existing.supportsVideo = discovered.supportsVideo;
+						if (existing.supportsAudio === undefined) existing.supportsAudio = discovered.supportsAudio;
+						if (!existing.thinking && discovered.thinking) existing.thinking = { ...discovered.thinking };
+						continue;
+					}
+					provider.models.push({
+						id: discovered.id,
+						displayName: discovered.displayName,
+						role: 'standard',
+						customParams: {},
+						...(discovered.contextWindow ? { contextWindow: { ...discovered.contextWindow } } : {}),
+						supportsImage: discovered.supportsImage,
+						supportsVideo: discovered.supportsVideo,
+						supportsAudio: discovered.supportsAudio,
+						...(discovered.thinking ? { thinking: { ...discovered.thinking } } : {}),
+					});
+					added++;
+				}
+			}),
+		);
+		scheduleSaveBackend();
+		return added;
+	},
+	/**
+	 * 导入提供商：整份追加，id 冲突时重新分配（避免把用户现有配置覆盖掉）。
+	 * 返回真正写入的份数。
+	 */
+	importProviders(providers: ModelProvider[]): number {
+		const existingIds = new Set(state.providers.map((p) => p.id));
+		const incoming = providers.map((p) => {
+			const id = existingIds.has(p.id) ? uid() : p.id;
+			existingIds.add(id);
+			return { ...p, id };
+		});
+		setState('providers', (prev) => [...prev, ...incoming]);
+		scheduleSaveBackend();
+		return incoming.length;
+	},
 	updateProvider(id: string, patch: Partial<ModelProvider>) {
 		setState(
 			'providers',
@@ -1116,10 +1172,9 @@ export const actions = {
 		scheduleSaveBackend();
 	},
 	removeProvider(id: string) {
-		setState(
-			'providers',
-			produce((list) => list.filter((p) => p.id !== id)),
-		);
+		// ⚠️ 不能用 produce(list => list.filter(...))：Solid 的 produce 要求原地改 draft，
+		// filter 返回的新数组会被 produce 丢掉 —— 表现为「点了删除确认没反应」。整份替换即可。
+		setState('providers', (list) => list.filter((p) => p.id !== id));
 		// 默认模板与当前会话里指向这家提供商的引用都清掉，免得 chip 显示一个不存在的模型
 		if (state.chatDefaults.standardModel?.providerId === id) setState('chatDefaults', 'standardModel', null);
 		if (state.chatDefaults.economyModel?.providerId === id) setState('chatDefaults', 'economyModel', null);

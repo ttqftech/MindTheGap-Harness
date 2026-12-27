@@ -82,7 +82,7 @@ export const systemHandlers = {
 		try {
 			const paths = await Utils.openFileDialog({
 				canChooseFiles: !params?.pickFolder,
-				canChooseDirectory: true,
+				canChooseDirectory: params?.pickFolder === true,
 				allowsMultipleSelection: params?.multiple ?? false,
 				startingFolder: homedir(),
 			});
@@ -93,9 +93,7 @@ export const systemHandlers = {
 	},
 
 	dialogSave: (_params?: { filters?: any; defaultPath?: string }): RpcResult<string | null> =>
-		safe(() => {
-			return null;
-		}),
+		fail('electrobun 未实现此功能'),
 
 	shellOpenPath: ({ path }: { path: string }): RpcResult<void> =>
 		safe(() => {

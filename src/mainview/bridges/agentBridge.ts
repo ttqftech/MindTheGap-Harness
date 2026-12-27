@@ -6,7 +6,7 @@
  * 所有 Agent 相关操作（会话、设置、运行、流式）全部走此 bridge。
  */
 
-import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, DiscussionGroup, GroupConfigPatch, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UsageData, UsageQuery, UserConfig, SkillDefinition, SkillCatalog } from '@shared/agent';
+import type { AgentRunRequest, AgentCtx, AgentInstance, AgentStreamEvent, Permission, ChatConfig, ConversationMeta, DiscussionGroup, GroupConfigPatch, ServiceConversation, LoginResult, ModelConfig, ModelTestResult, ModelDiscoverRequest, ModelDiscoverResult, ModelImportResult, ModeSummary, McpServerConfig, McpServerStatus, McpToolInfo, LlmRequestRecord, MediaPrepareRequest, MediaPrepareResult, PluginManifest, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, TitleSummaryResult, UsageData, UsageQuery, UserConfig, SkillDefinition, SkillCatalog } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import { sha256Hex } from '@shared/sha256';
 
@@ -725,6 +725,48 @@ export async function testProviderModel(config: ModelConfig): Promise<ModelTestR
 		});
 	} catch (e) {
 		return { ok: false, latencyMs: 0, message: `请求失败：${(e as Error)?.message ?? String(e)}` };
+	}
+}
+
+/**
+ * 拉取提供商的模型列表（设置页「从 API 拉取」按钮）。
+ * 与 testProviderModel 同理：必须走 Service，WebView 直连上游过不了 CORS。
+ */
+export async function discoverProviderModels(request: ModelDiscoverRequest): Promise<ModelDiscoverResult> {
+	try {
+		return await httpFetch<ModelDiscoverResult>('/api/settings/discover-models', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(request),
+		});
+	} catch (e) {
+		return { ok: false, models: [], latencyMs: 0, message: `请求失败：${(e as Error)?.message ?? String(e)}` };
+	}
+}
+
+/** 导出模型配置到指定路径（路径来自 dialog.save） */
+export async function exportModels(filePath: string, providers: unknown[]): Promise<{ ok: boolean; message?: string; error?: string }> {
+	try {
+		return await httpFetch('/api/settings/export-models', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ filePath, providers }),
+		});
+	} catch (e) {
+		return { ok: false, error: `请求失败：${(e as Error)?.message ?? String(e)}` };
+	}
+}
+
+/** 从指定路径导入模型配置（路径来自 dialog.open），结果交前端预览后再合并 */
+export async function importModels(filePath: string): Promise<ModelImportResult & { error?: string }> {
+	try {
+		return await httpFetch<ModelImportResult>('/api/settings/import-models', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ filePath }),
+		});
+	} catch (e) {
+		return { ok: false, providers: [], sourceFormat: '', message: businessError(e) || `请求失败：${(e as Error)?.message ?? String(e)}` };
 	}
 }
 

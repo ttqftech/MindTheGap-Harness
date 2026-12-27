@@ -10,7 +10,7 @@
 
 import { createReadStream, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, GroupConfigPatch, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, UsageTimeRange, UserConfig } from '@shared/agent';
+import type { AgentAnswerRequest, AgentCtx, AgentRunRequest, AgentStreamEvent, AuthInfo, GroupConfigPatch, LlmRequestRecord, McpServerConfig, MediaPrepareRequest, ModeDefinition, ModeSummary, ModelConfig, ModelDiscoverRequest, ModelProvider, SettingsPatch, SettingsSnapshot, TitleSummaryRequest, UsageTimeRange, UserConfig } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG, DEFAULT_MEDIA_SETTINGS, DEFAULT_RUNTIME_PARAMS, DRAFT_MEDIA_CONVERSATION_ID, IMAGE_QUALITY_VALUES, VIDEO_QUALITY_VALUES } from '@shared/agent';
 import type { ServiceHealth } from '@shared/buildInfo';
 import * as agentRunner from './runner';
@@ -20,6 +20,7 @@ import * as auth from './auth';
 import { getBuiltinToolNames } from './tools';
 import { normalizeSafety } from './safety';
 import { setMockResolver, testModelConnectivity } from './llm/model';
+import { discoverModels, exportModelConfig, importModelConfig } from './modelCatalog';
 import { summarizeConversationTitle } from './title';
 import { ensureMockServer, MOCK_SCENARIOS, setMockScenario } from './llm/mock';
 import { clearRequests, readRequest, readRequests } from './llm/requestLog';
@@ -942,6 +943,47 @@ export function startHttpServer(options: { channel?: string } = {}) {
 					return;
 				}
 				sendJson(res, 200, await testModelConnectivity(config));
+				return;
+			}
+
+			// 拉取某个提供商的模型列表：设置页「从 API 拉取」按钮，按 OpenAI /v1/models 兼容协议
+			if (req.method === 'POST' && path === '/api/settings/discover-models') {
+				const body = await readBody(req);
+				const request = JSON.parse(body || '{}') as ModelDiscoverRequest;
+				if (!request.baseUrl || !request.apiFormat) {
+					sendJson(res, 400, { ok: false, models: [], latencyMs: 0, message: '需要 { apiFormat, baseUrl, apiKey }' });
+					return;
+				}
+				sendJson(res, 200, await discoverModels(request));
+				return;
+			}
+
+			// 导出模型配置：dialog.save 拿到绝对路径后交给 Service 写文件（WebView 不直接碰 fs）
+			if (req.method === 'POST' && path === '/api/settings/export-models') {
+				const body = await readBody(req);
+				const { filePath, providers } = JSON.parse(body || '{}') as { filePath?: string; providers?: unknown };
+				if (!filePath || !Array.isArray(providers)) {
+					sendJson(res, 400, { ok: false, error: '需要 { filePath, providers }' });
+					return;
+				}
+				try {
+					exportModelConfig(filePath, providers as ModelProvider[]);
+					sendJson(res, 200, { ok: true, message: `已导出 ${(providers as unknown[]).length} 个提供商` });
+				} catch (e) {
+					sendJson(res, 200, { ok: false, error: `写文件失败：${(e as Error)?.message ?? String(e)}` });
+				}
+				return;
+			}
+
+			// 导入模型配置：dialog.open 拿到路径，Service 读文件 + 多格式解析，结果交前端预览
+			if (req.method === 'POST' && path === '/api/settings/import-models') {
+				const body = await readBody(req);
+				const { filePath } = JSON.parse(body || '{}') as { filePath?: string };
+				if (!filePath) {
+					sendJson(res, 400, { ok: false, error: '需要 { filePath }' });
+					return;
+				}
+				sendJson(res, 200, importModelConfig(filePath));
 				return;
 			}
 

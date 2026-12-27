@@ -29,16 +29,20 @@ export async function requestFolderPath(): Promise<{ path: string | null; error:
 // #region 对话框
 
 export const dialog = {
-	async open(opts?: { filters?: { name: string; extensions: string[] }[]; multiple?: boolean }): Promise<string[]> {
+	async open(opts?: { filters?: { name: string; extensions: string[] }[]; multiple?: boolean; pickFolder?: boolean }): Promise<string[]> {
 		const result = await rpc.request.dialogOpen(opts);
 		if (result.ok) return result.data;
 		return [];
 	},
 
-	async save(opts?: { filters?: { name: string; extensions: string[] }[]; defaultPath?: string }): Promise<string | null> {
-		const result = await rpc.request.dialogSave(opts);
-		if (result.ok) return result.data;
-		return null;
+	/**
+	 * 选一个保存位置。⚠️ Electrobun 的 Utils 没有「保存文件对话框」（只有 openFileDialog），主进程的 dialogSave 是空实现，所以这里退化为「选目录」，由调用方拼上文件名。
+	 * 返回的是最终要写入的完整路径（用户取消则 null）。
+	 */
+	async save(opts?: { defaultPath?: string }): Promise<string | null> {
+		const picked = await dialogPickFolder();
+		if (!picked.path) return null;
+		return picked.path.replace(/[\\/]+$/, '') + '/' + (opts?.defaultPath ?? 'export.json');
 	},
 };
 

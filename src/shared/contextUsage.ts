@@ -15,6 +15,12 @@ import type { AgentInstance, AgentInstanceMessage, ImageQuality, VideoQuality } 
 
 // #region 常量与字符估算
 
+/**
+ * 模型没填 `contextWindow.input` 时兜底的上下文窗口（token）。
+ * 前后端共用同一个默认值：后端据此触发强制压缩，前端据此显示百分比。
+ */
+export const DEFAULT_CONTEXT_WINDOW = 100_000;
+
 /** 一张图片在上下文里大致占的 token：按压缩档位折算；老附件没有 quality（= 未重编码）按原图兜底 */
 const IMAGE_TOKENS: Record<ImageQuality, number> = {
 	low: 300,

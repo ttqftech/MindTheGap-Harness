@@ -20,6 +20,7 @@ import { state as appState, actions, getActiveConversation, getProviderById, loa
 import { diffRenderTree, foldCtxToRenderTree, mergeOverlayCtx } from '@mainview/logic/projection';
 import type { RenderAgentNode } from '@mainview/logic/projection';
 import { collectContextUsage, rootUsageOf, type ContextUsageRow } from '@mainview/logic/contextUsage';
+import { DEFAULT_CONTEXT_WINDOW } from '@shared/contextUsage';
 import * as agentBridge from '@mainview/bridges/agentBridge';
 import { requestFolderPath } from '@mainview/bridges/localBridge';
 import { startRun, stopRun, compressContext } from '@mainview/logic/runController';
@@ -260,7 +261,7 @@ export default function ChatView() {
 	 * 模型 id → 上下文窗口（input）。
 	 * 优先用该实例**最近一次请求的模型**（历史会话可能已经换过模型）；找不到再退回当前选中的模型。
 	 */
-	const contextLimitOfModel = (modelId: string | undefined): number | undefined => {
+	const contextLimitOfModel = (modelId: string | undefined): number => {
 		const lookup = (id: string | undefined) => {
 			if (!id) return undefined;
 			for (const provider of appState.providers) {
@@ -272,7 +273,8 @@ export default function ChatView() {
 		const fromLastUsage = lookup(modelId);
 		if (fromLastUsage) return fromLastUsage;
 		const current = appState.chatConfig.standardModel;
-		return lookup(current?.modelId);
+		// 没配上下文窗口时与后端压缩判断同源：按 100K 兜底，保证百分比一直有、和强制压缩点一致
+		return lookup(current?.modelId) ?? DEFAULT_CONTEXT_WINDOW;
 	};
 
 	/**

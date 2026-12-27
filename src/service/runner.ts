@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentCtx, AgentDefinition, AgentInstance, AgentInstanceMessage, AgentInstanceStatus, AgentRunRequest, AgentStreamEvent, BackgroundTask, ChildLink, CompressTrigger, ConversationRunStatus, LlmAttachmentRef, LlmMessage, LlmPurpose, LlmTriggerReason, MediaKind, ModeDefinition, ModeLimits, ModelConfig, ParamValue, StreamEventDraft, TokenUsage, ToolControl, ToolResult, ToolResultInfo, ToolSafety, UsageEntry } from '@shared/agent';
 import { DEFAULT_CHAT_CONFIG } from '@shared/agent';
-import { estimateContextTokens, lastCompressIndex } from '@shared/contextUsage';
+import { DEFAULT_CONTEXT_WINDOW, estimateContextTokens, lastCompressIndex } from '@shared/contextUsage';
 import { callLlm, LlmEmptyResponseError } from './llm/model';
 import { callLlmStructured } from './llm/structured';
 import { mcpManager } from './mcp/manager';
@@ -873,18 +873,17 @@ export class AgentRunner {
 		return 'force';
 	}
 
-	/** 模型上下文窗口（token）。没配 `contextWindow.input` 时返回 undefined：不强制压缩，也不显示百分比 */
-	private contextWindow(): number | undefined {
+	/** 模型上下文窗口（token）。留空 / 没配时按 DEFAULT_CONTEXT_WINDOW 估算 */
+	private contextWindow(): number {
 		const provider = settings.providers?.find((p) => p.id === this.model?.providerId);
 		const model = provider?.models.find((m) => m.id === this.model?.modelId);
 		const value = model?.contextWindow?.input;
-		return typeof value === 'number' && value > 0 ? value : undefined;
+		return typeof value === 'number' && value > 0 ? value : DEFAULT_CONTEXT_WINDOW;
 	}
 
-	/** 当前上下文占用比例（0~1），与界面那块百分比同一套估算；窗口未知时 undefined */
-	private contextUsageRatio(instance: AgentInstance): number | undefined {
+	/** 当前上下文占用比例（0~1），与界面那块百分比同一套估算 */
+	private contextUsageRatio(instance: AgentInstance): number {
 		const window = this.contextWindow();
-		if (!window) return undefined;
 		return Math.min(1, estimateContextTokens(instance).tokens / window);
 	}
 

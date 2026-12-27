@@ -2,7 +2,26 @@
    模型 Tab — 行内展开的编辑面板专用样式。
    页头 / 表格 / 状态 / 操作按钮全部走 SettingsCommon.module.css（这里是全站表格的样例），
    本文件只剩「编辑一行提供商」这一块独有的字段布局。
+
+   层级顺序严格按 ModelsTab.tsx 的 DOM：
+   页头 → .editor →（.editorHead / .eform / .esec / .models / 面板级控件）。
+   行的宽度由行自己决定：.eform / .mparams 只是竖排容器，
+   需要并排的行各自声明 .erow / .urlLine / .ctxRow / .capRow / .thinkLine / .top 的栅格。
+   Field 只是通用包装器，只负责竖排与标签，不参与栅格。
    ========================================================================== */
+
+/* ---------- 页头：导入 / 导出配置 ---------- */
+.ioActions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	.ioStatus {
+		margin-right: 4px;
+		font-family: var(--font-mono);
+		font-size: var(--fs-xxxs);
+		color: var(--text-tertiary);
+	}
+}
 
 /* ---------- 行内编辑面板 ---------- */
 .editor {
@@ -24,12 +43,66 @@
 			color: var(--text-primary);
 		}
 	}
-	.egrid {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 12px 16px;
+	/* ---------- Field 包装器：竖排「小标签 + 控件」，宽度交给所在行 ---------- */
+	.field {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		min-width: 0;
+		.label {
+			font-size: var(--fs-xxs);
+			font-weight: 600;
+			letter-spacing: 0.04em;
+			color: var(--text-tertiary);
+		}
 	}
-	/* 区块分隔（模型目录 / 提供商级参数） */
+	/* ---------- 具体控件：由调用方渲染，跨行复用 ---------- */
+	.input {
+		width: 100%;
+		height: 30px;
+		padding: 0 9px;
+		border-radius: var(--r-md);
+		border: 1px solid var(--border-input);
+		background-color: var(--bg-input);
+		color: var(--text-primary);
+		font-family: var(--font-ui);
+		font-size: var(--fs-xs);
+		outline: none;
+		transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+		&::placeholder { color: var(--text-placeholder); }
+		&:focus { border-color: var(--accent); box-shadow: var(--ring); }
+	}
+	select.input { cursor: pointer; }
+	.checkLine {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		height: 30px;
+		font-size: var(--fs-xs);
+		color: var(--text-secondary);
+		cursor: pointer;
+	}
+	/* ---------- 基本信息：竖排的行，每行自己声明列宽 ---------- */
+	.eform {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		/* 两列一行 */
+		.erow {
+			display: grid;
+			grid-template-columns: 1fr 1fr;
+			gap: 16px;
+		}
+		/* 请求地址 + 「完整 URL」复选框并排 */
+		.urlLine {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+			> .input { flex: 1; min-width: 0; }
+			> .checkLine { flex: 0 0 auto; white-space: nowrap; }
+		}
+	}
+	/* 子提供商设置区块（模型目录 / 提供商级参数） */
 	.esec {
 		display: flex;
 		align-items: center;
@@ -53,11 +126,12 @@
 			background-color: var(--border);
 		}
 	}
-	/* 模型目录 → 模型行 → 参数区 */
+	/* ---------- 模型目录 ---------- */
 	.models {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
+		/* 模型行 */
 		.mrow {
 			padding: 12px 14px;
 			border: 1px solid var(--border);
@@ -65,6 +139,7 @@
 			background-color: var(--bg-sub1);
 			transition: border-color var(--dur-fast);
 			&:hover { border-color: var(--border-strong); }
+			/* 第一行：模型名称 / 显示名称 / 模式 / 连通性 / 删除 */
 			.top {
 				display: grid;
 				grid-template-columns: 1.25fr 1fr 108px 1.15fr auto;
@@ -75,211 +150,176 @@
 					align-items: center;
 					height: 30px;
 				}
+				/* 连通性：测试按钮 + 状态文字 */
+				.connLine {
+					display: flex;
+					align-items: center;
+					gap: 8px;
+					height: 30px;
+					.connStatus {
+						min-width: 0;
+						font-family: var(--font-mono);
+						font-size: var(--fs-xxxs);
+						color: var(--text-tertiary);
+						white-space: nowrap;
+						overflow: hidden;
+						text-overflow: ellipsis;
+						&[data-kind="ok"] { color: var(--success); }
+						&[data-kind="err"] { color: var(--danger); }
+						&[data-kind="busy"] { color: var(--accent); }
+					}
+				}
 			}
+			/* 参数区：竖排的行，每行自己声明列宽 */
 			.mparams {
-				display: grid;
-				grid-template-columns: 1fr 1.3fr 1.3fr;
-				gap: 12px 18px;
+				display: flex;
+				flex-direction: column;
+				gap: 12px;
 				margin-top: 12px;
 				padding-top: 12px;
 				border-top: 1px dashed var(--border);
+				/* 上下文窗口：输入（带预设）与输出（无预设）左右一行 */
+				.ctxRow {
+					display: grid;
+					grid-template-columns: 2fr 1fr;
+					gap: 16px;
+					.inputWindow {
+						display: flex;
+						align-items: center;
+						gap: 8px;
+						.input { flex: 1; min-width: 0; }
+						.presets {
+							display: flex;
+							gap: 4px;
+							flex-shrink: 0;
+							.chipBtn {
+								padding: 3px 7px;
+								border: 1px solid transparent;
+								border-radius: var(--r-md);
+								background-color: var(--accent-soft);
+								color: var(--accent);
+								font-family: var(--font-mono);
+								font-size: var(--fs-xxxs);
+								cursor: pointer;
+								transition: border-color var(--dur-fast);
+								&:hover { border-color: var(--accent); }
+							}
+						}
+					}
+				}
+				/* 能力三列：静画 / 动画 / 声音 */
+				.capRow {
+					display: grid;
+					grid-template-columns: repeat(3, 1fr);
+					gap: 16px;
+					/* FFBox 单选列表（视频编码 / 音频接口） */
+					.codecRadio {
+						flex: 0 0 auto;
+					}
+					.codecDesc {
+						font-size: var(--fs-xxs);
+						color: var(--text-tertiary);
+					}
+				}
+				/* 思考模式：参数名与强度列表左右并排 */
+				.thinkLine {
+					display: flex;
+					align-items: flex-start;
+					gap: 10px;
+					.ctxLine {
+						display: flex;
+						align-items: center;
+						gap: 8px;
+						flex: 0 1 240px;
+						.tagLab {
+							flex: 0 0 34px;
+							font-family: var(--font-mono);
+							font-size: var(--fs-xxxs);
+							color: var(--text-tertiary);
+						}
+					}
+					/* 可选值标签长在输入框里：框内换行、回车添加、点 × 删除 */
+					.tagsBox {
+						display: flex;
+						flex-wrap: wrap;
+						align-items: center;
+						gap: 5px;
+						flex: 1 1 auto;
+						min-width: 0;
+						min-height: 30px;
+						padding: 4px 8px;
+						border: 1px solid var(--border-input);
+						border-radius: var(--r-md);
+						background-color: var(--bg-input);
+						&:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+						.tag {
+							display: inline-flex;
+							align-items: center;
+							gap: 4px;
+							padding: 1px 6px;
+							border: 1px solid var(--border);
+							border-radius: var(--r-sm);
+							background-color: var(--bg-chip);
+							font-family: var(--font-mono);
+							font-size: var(--fs-xxxs);
+							color: var(--text-secondary);
+							.tagX {
+								padding: 0;
+								border: none;
+								background: none;
+								color: var(--text-tertiary);
+								font-size: var(--fs-xxs);
+								line-height: 1;
+								cursor: pointer;
+								&:hover { color: var(--danger); }
+							}
+						}
+						.tagsInput {
+							flex: 1;
+							min-width: 140px;
+							border: none;
+							outline: none;
+							background: transparent;
+							color: var(--text-primary);
+							font-family: var(--font-mono);
+							font-size: var(--fs-xxs);
+							&::placeholder { color: var(--text-placeholder); }
+						}
+					}
+				}
 			}
 		}
+		/* 模型目录还没模型时的空态 */
+		.modelsEmpty {
+			padding: 10px 2px;
+			font-size: var(--fs-xs);
+			color: var(--text-tertiary);
+		}
 	}
-}
-/* 表格空态和「模型目录还没模型」都会用，平铺 */
-.modelsEmpty {
-	padding: 10px 2px;
-	font-size: var(--fs-xs);
-	color: var(--text-tertiary);
-}
-
-/* ---------- 字段（竖排：小标签 + 控件） ---------- */
-.field {
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-	min-width: 0;
-	&.span2 { grid-column: 1 / -1; }
-	.label {
-		font-size: var(--fs-xxs);
-		font-weight: 600;
-		letter-spacing: 0.04em;
-		color: var(--text-tertiary);
-	}
-	.input {
+	/* ---------- 面板级控件：多行输入 / 提示 ---------- */
+	.textarea {
 		width: 100%;
-		height: 30px;
-		padding: 0 9px;
+		min-height: 74px;
+		padding: 10px 12px;
+		border: 1px solid var(--border);
 		border-radius: var(--r-md);
-		border: 1px solid var(--border-input);
-		background-color: var(--bg-input);
+		background-color: var(--codeBg);
 		color: var(--text-primary);
-		font-family: var(--font-ui);
+		font-family: var(--font-mono);
 		font-size: var(--fs-xs);
+		line-height: 1.6;
 		outline: none;
-		transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
-		&::placeholder { color: var(--text-placeholder); }
-		&:focus { border-color: var(--accent); box-shadow: var(--ring); }
+		resize: vertical;
+		&:focus { border-color: var(--accent); }
+		&.textareaError { border-color: var(--danger); }
 	}
-	select.input { cursor: pointer; }
-	.connLine {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		height: 30px;
-		.connStatus {
-			min-width: 0;
-			font-family: var(--font-mono);
-			font-size: var(--fs-xxxs);
-			color: var(--text-tertiary);
-			white-space: nowrap;
-			overflow: hidden;
-			text-overflow: ellipsis;
-			&[data-kind="ok"] { color: var(--success); }
-			&[data-kind="err"] { color: var(--danger); }
-			&[data-kind="busy"] { color: var(--accent); }
-		}
+	.err {
+		font-size: var(--fs-xxxs);
+		color: var(--danger);
 	}
-	.checkLine {
-		display: flex;
-		align-items: center;
-		gap: 7px;
-		height: 30px;
-		font-size: var(--fs-xs);
-		color: var(--text-secondary);
-		cursor: pointer;
+	.hint {
+		font-size: var(--fs-xxxs);
+		color: var(--text-placeholder);
+		line-height: 1.5;
 	}
-	.ctxLine {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		.tagLab {
-			flex: 0 0 34px;
-			font-family: var(--font-mono);
-			font-size: var(--fs-xxxs);
-			color: var(--text-tertiary);
-		}
-		.presets {
-			display: flex;
-			gap: 4px;
-			flex-shrink: 0;
-			.chipBtn {
-				padding: 3px 7px;
-				border: 1px solid transparent;
-				border-radius: var(--r-md);
-				background-color: var(--accent-soft);
-				color: var(--accent);
-				font-family: var(--font-mono);
-				font-size: var(--fs-xxxs);
-				cursor: pointer;
-				transition: border-color var(--dur-fast);
-				&:hover { border-color: var(--accent); }
-			}
-		}
-	}
-	/* 请求地址 + 「完整 URL」复选框并排 */
-	.urlLine {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		.input { flex: 1; min-width: 0; }
-		.checkLine { flex: 0 0 auto; white-space: nowrap; }
-	}
-	/* 思考模式：参数名与强度列表左右并排 */
-	.thinkLine {
-		display: flex;
-		align-items: flex-start;
-		gap: 10px;
-		.ctxLine { flex: 0 1 240px; }
-		.tagsBox { flex: 1 1 auto; min-width: 0; }
-	}
-	/* 可选值标签长在输入框里：框内换行、回车添加、点 × 删除 */
-	.tagsBox {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 5px;
-		min-height: 30px;
-		padding: 4px 8px;
-		border: 1px solid var(--border-input);
-		border-radius: var(--r-md);
-		background-color: var(--bg-input);
-		&:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
-		.tag {
-			display: inline-flex;
-			align-items: center;
-			gap: 4px;
-			padding: 1px 6px;
-			border: 1px solid var(--border);
-			border-radius: var(--r-sm);
-			background-color: var(--bg-chip);
-			font-family: var(--font-mono);
-			font-size: var(--fs-xxxs);
-			color: var(--text-secondary);
-			.tagX {
-				padding: 0;
-				border: none;
-				background: none;
-				color: var(--text-tertiary);
-				font-size: var(--fs-xxs);
-				line-height: 1;
-				cursor: pointer;
-				&:hover { color: var(--danger); }
-			}
-		}
-		.tagsInput {
-			flex: 1;
-			min-width: 140px;
-			border: none;
-			outline: none;
-			background: transparent;
-			color: var(--text-primary);
-			font-family: var(--font-mono);
-			font-size: var(--fs-xxs);
-			&::placeholder { color: var(--text-placeholder); }
-		}
-	}
-}
-/* hint / err 既由 <Field> 渲染在 .field 里，也在编辑面板里直接单独用，只能平铺 */
-.hint {
-	font-size: var(--fs-xxxs);
-	color: var(--text-placeholder);
-	line-height: 1.5;
-}
-.err {
-	font-size: var(--fs-xxxs);
-	color: var(--danger);
-}
-
-/* ---------- 编辑面板独有的 FFBox-UI / 多行输入适配 ---------- */
-.textarea {
-	width: 100%;
-	min-height: 74px;
-	padding: 10px 12px;
-	border: 1px solid var(--border);
-	border-radius: var(--r-md);
-	background-color: var(--codeBg);
-	color: var(--text-primary);
-	font-family: var(--font-mono);
-	font-size: var(--fs-xs);
-	line-height: 1.6;
-	outline: none;
-	resize: vertical;
-	&:focus { border-color: var(--accent); }
-	&.textareaError { border-color: var(--danger); }
-}
-.codecRadio {
-	flex: 0 0 auto;
-}
-.mediaOptionList {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	margin-top: 8px;
-}
-.mediaOptionDesc {
-	font-size: var(--fs-xxs);
-	color: var(--text-tertiary);
-	line-height: 1.6;
 }

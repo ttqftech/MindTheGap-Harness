@@ -1453,6 +1453,53 @@ export interface ModelTestResult {
 	message: string;	// 成功时是简短说明，失败时是错误摘要
 }
 
+/** `POST /api/settings/discover-models` 的请求体：只带地址与凭据，模型名由上游返回 */
+export interface ModelDiscoverRequest {
+	baseUrl: string;
+	apiKey: string;
+	apiFormat: ModelProvider['apiFormat'];
+	fullUrl?: boolean;
+}
+
+/**
+ * 从上游模型列表里识别出的一个候选模型。
+ * 字段与 ModelProviderModel 对齐，前端勾选后可直接塞进模型目录，不用再转换。
+ */
+export interface DiscoveredModel {
+	id: string;
+	displayName: string;
+	contextWindow?: { input?: number; output?: number };
+	supportsImage?: boolean;
+	supportsVideo?: boolean;
+	supportsAudio?: boolean;
+	thinking?: { param: string; values: string[] };
+}
+
+/** `POST /api/settings/discover-models` 的响应 */
+export interface ModelDiscoverResult {
+	ok: boolean;
+	models: DiscoveredModel[];	// 标准化后的候选，按 id 去重
+	latencyMs: number;
+	status?: number;
+	message: string;			// 失败原因 / 成功摘要（含识别到多少条）
+}
+
+/** 导出的模型配置文件的根结构（业内没有统一标准，用本项目自带的格式，同时兼容导入其它工具） */
+export interface ModelConfigBackup {
+	format: 'mindthegap-model-config';
+	version: 1;
+	exportedAt: string;
+	providers: ModelProvider[];
+}
+
+/** `POST /api/settings/import-models` 的响应：解析出的提供商，交前端预览后决定合并 */
+export interface ModelImportResult {
+	ok: boolean;
+	providers: ModelProvider[];
+	sourceFormat: string;		// 识别到的来源格式，给用户看（如 OpenCode / pi / 本项目）
+	message: string;
+}
+
 /** 开发用 mock：把 LLM 请求转给后端内置的 mock 服务（**工具仍真实执行**） */
 export interface MockSettings {
 	/** 打开后，**下一次** LLM 请求就发往内置 mock；运行期间禁止切换（见 http-server 的守卫） */
