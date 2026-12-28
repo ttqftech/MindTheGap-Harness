@@ -234,9 +234,36 @@ function builtinTangentServer(): McpServerConfig {
 	};
 }
 
-/** 内置示例配置。「重置为默认」就是把这份整份写回 settings.mcpServers */
+/**
+ * 内置服务器：本地知识库检索（gaprag）。
+ * 它是 HTTP 传输，但**不只是**一个 MCP 端点 —— 同一个端口还提供一套管理界面
+ * （导入文件、预览切片、生成向量、测试检索），用户要在浏览器里打开
+ * http://127.0.0.1:3930/ 完成入库，MCP 才有东西可查。数据落在
+ * ~/.mindthegap-harness/rag，不随打包产物走。
+ *
+ * 默认 enabled 跟随入口文件是否存在；用户没建库时工具会如实回答「知识库是空的」，
+ * 不会报错，所以缺省开着不会污染对话。
+ */
+function builtinGapragServer(): McpServerConfig {
+	const path = resolveBuiltinServerPath('gaprag');
+	return {
+		id: 'builtin-gaprag',
+		// ⚠️ 名字决定工具前缀（`sanitizePrefix` 会把空格和中文压成一个下划线）。
+		// 写成「gaprag 本地知识库检索（内置）」，前缀才是干净的 `gaprag`；
+		// 名字里再嵌一个英文 RAG 会变成 mcp__gaprag_RAG__rag_search，绕口。
+		name: 'gaprag 本地知识库检索（内置）',
+		enabled: path !== null,
+		transport: 'http',
+		url: 'http://127.0.0.1:3930/mcp',
+		launch: { command: 'node', args: path ? [path] : [] },
+	};
+}
+
+/**
+ * 内置示例配置。「重置为默认」就是把这份整份写回 settings.mcpServers
+ */
 export function defaultMcpServers(): McpServerConfig[] {
-	return [builtinSineServer(), builtinTangentServer()];
+	return [builtinSineServer(), builtinTangentServer(), builtinGapragServer()];
 }
 
 const defaultSettings: ServiceSettings = {
